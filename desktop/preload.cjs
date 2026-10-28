@@ -31,6 +31,13 @@ contextBridge.exposeInMainWorld(
     bridgeUrl: arg('jarvis-bridge-url'),
     openExternal: (url) => ipcRenderer.invoke('jarvis:open-external', String(url)),
     log: (level, message) => ipcRenderer.send('jarvis:log', String(level), String(message)),
+    /** Garage records, kept on this PC (desktop/lib/garage.cjs). */
+    garage: Object.freeze({
+      call: (op, args) => ipcRenderer.invoke('jarvis:garage', String(op), args && typeof args === 'object' ? args : {}),
+      /** Shows a Save dialog and writes a copy there. */
+      exportWorkbook: () => ipcRenderer.invoke('jarvis:garage-export'),
+      openReceipt: (ref) => ipcRenderer.invoke('jarvis:garage-open-receipt', String(ref)),
+    }),
     updates: Object.freeze({
       state: () => ipcRenderer.invoke('jarvis:update-state'),
       check: () => ipcRenderer.invoke('jarvis:update-check'),

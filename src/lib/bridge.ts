@@ -117,6 +117,17 @@ export function watchOpenLink(fn: (request: unknown) => OpenLinkResult) {
   onOpenLink = fn
 }
 
+/**
+ * A garage records proposal (the bridge's `garage_action`). A question with an
+ * answer, like the pictures: the interface previews it against the workbook
+ * and replies with a sentence about what is on screen — never the records.
+ */
+export type GarageResult = { summary?: string; error?: string }
+let onGarage: ((request: unknown) => Promise<GarageResult>) | null = null
+export function watchGarage(fn: (request: unknown) => Promise<GarageResult>) {
+  onGarage = fn
+}
+
 /** A web service that refused one of JARVIS's requests, named by the bridge. */
 export type Denial = { service: string; host: string | null; status: number | null; reason: string; tool: string }
 let onDenied: ((d: Denial) => void) | null = null
@@ -284,6 +295,22 @@ function dispatch(ws: WebSocket) {
         } catch (err) {
           reply({ error: String((err as Error)?.message ?? err) })
         }
+      }
+    } else if (msg.type === 'garage' && msg.id) {
+      const id = msg.id
+      const reply = (payload: GarageResult) => {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'reply', id, ...payload }))
+        }
+      }
+      if (!msg.turn || msg.turn !== liveAsk) {
+        reply({ summary: 'Nothing was shown: that answer was superseded.' })
+      } else if (!onGarage) {
+        reply({ error: 'The interface has no garage records handler.' })
+      } else {
+        onGarage(msg.request)
+          .then(reply)
+          .catch(() => reply({ summary: 'Garage records could not show that. Nothing was saved.' }))
       }
     } else if (msg.type === 'denied' && typeof msg.service === 'string') {
       if (!msg.ask || msg.ask === liveAsk) {

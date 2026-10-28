@@ -138,6 +138,258 @@ async function inPage(clips, bridgeUrl, sttDevice) {
   return r
 }
 
+/**
+ * Garage records end to end, in the page, through the real IPC host on the
+ * self-test's throwaway profile. Self-contained: serialised as a string.
+ * Returns the workbook id for the Excel checks that follow in the main process.
+ */
+async function garageInPage() {
+  const api = window.jarvisDesktop && window.jarvisDesktop.garage
+  const hooks = window.__jarvisGarage
+  if (!api || !hooks) return { error: 'garage API or page hooks missing' }
+  const r = { steps: [] }
+  const call = async (op, args) => {
+    const out = await api.call(op, args || {})
+    if (!out || !out.ok) throw new Error(`${op}: ${out && out.error ? `${out.error.code} ${out.error.message}` : 'no answer'}`)
+    return out.result
+  }
+  const tryCall = (op, args) => api.call(op, args || {})
+  const save = async (action, ack) => {
+    const plan = await call('preview', { action, source: 'chat' })
+    if (plan.blocked) throw new Error(`blocked: ${plan.blocked}`)
+    return call('commit', { planId: plan.planId, acknowledged: Boolean(ack) })
+  }
+  const step = (name, ok, detail) => r.steps.push({ name, ok: Boolean(ok), ...(detail ? { detail } : {}) })
+  const fromSaid = (said) => {
+    const m = hooks.match(said)
+    if (!m || m.kind !== 'action') throw new Error(`not understood: ${said}`)
+    return m.action
+  }
+
+  const st = await call('createWorkbook', { name: 'Self-test Garage' })
+  r.workbookId = st.active.id
+  step('1 create workbook', st.active.writable && st.active.counts.customer === 0)
+
+  const cus = await save({ ...fromSaid('Add a new customer called James Wilson with phone 07700 900123') })
+  const cusId = cus.changes[0].id
+  step('2 add customer by text command', /^CUS-/.test(cusId))
+
+  const veh = await save(fromSaid("Add a 2018 Ford Focus registration AB18 XYZ to James Wilson's vehicles"))
+  const vehId = veh.changes[0].id
+  const mile = fromSaid("Update this vehicle's mileage to 87,000")
+  mile.vehicle = { id: vehId }
+  await save(mile)
+  const recs = await call('records')
+  const v = recs.vehicles.find((x) => x.id === vehId)
+  step('3 add vehicle linked to customer', v && v.customerId === cusId && v.make === 'Ford' && v.year === 2018)
+  step('4 update mileage', v && v.mileage === 87000, v && v.mileage)
+  step('leading zero kept', recs.customers[0].phone === '07700 900123', recs.customers[0].phone)
+
+  const dup = await call('preview', { action: { type: 'add_customer', customer: { name: 'Jim Wilson', phone: '+44 7700 900123' } } })
+  step('6 duplicate customer blocked', Boolean(dup.blocked))
+  await save({ type: 'add_customer', customer: { name: 'James Wilson', phone: '07700 900999' } }, true)
+  const amb = await tryCall('preview', { action: { type: 'show_history', customer: { name: 'James Wilson' } } })
+  step('7 ambiguous customer rejected', !amb.ok && amb.error.code === 'ambiguous' && amb.error.details.candidates.length === 2)
+
+  // A text PDF receipt, built here so the test needs no files.
+  const lines = [
+    'EURO MOTOR FACTORS LTD',
+    'VAT Reg No: GB 123 4567 89',
+    'Invoice No: INV-20931',
+    'Date: 12/03/2025',
+    'Vehicle Reg: AB18 XYZ',
+    '2 x Brake pads front 24.99 49.98',
+    'Oil filter 1 8.50 8.50',
+    'Subtotal 58.48',
+    'VAT 11.70',
+    'Total 70.18',
+  ]
+  const esc = (t) => t.replace(/[\\()]/g, (c) => `\\${c}`)
+  const content = `BT /F1 12 Tf 60 780 Td 18 TL\n${lines.map((l) => `(${esc(l)}) '`).join('\n')}\nET`
+  const objs = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>',
+    `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+  ]
+  let pdf = '%PDF-1.4\n'
+  const offs = []
+  objs.forEach((o, i) => {
+    offs.push(pdf.length)
+    pdf += `${i + 1} 0 obj\n${o}\nendobj\n`
+  })
+  const xref = pdf.length
+  pdf += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n${offs.map((o) => `${String(o).padStart(10, '0')} 00000 n \n`).join('')}`
+  pdf += `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`
+  const pdfBytes = new TextEncoder().encode(pdf)
+
+  const read = await hooks.extract(new Blob([pdfBytes]))
+  const x = read.extraction
+  step('5a PDF text extraction', x.source === 'pdf-text' && x.total && x.total.value === 7018 && x.receiptNumber && x.receiptNumber.value === 'INV-20931', {
+    total: x.total, date: x.purchaseDate, reg: x.registration, items: x.items.length, missing: x.missing,
+  })
+
+  const staged = await call('stageReceipt', { name: 'receipt.pdf', bytes: pdfBytes })
+  const purchase = {
+    type: 'add_purchase',
+    customer: { id: cusId },
+    vehicle: { registration: x.registration ? x.registration.value : 'AB18XYZ' },
+    purchase: {
+      merchant: x.merchant && x.merchant.value,
+      receiptNumber: x.receiptNumber && x.receiptNumber.value,
+      purchaseDate: x.purchaseDate && x.purchaseDate.value,
+      items: x.items.map((i) => ({ description: i.description, quantity: i.quantity, lineTotal: (i.lineTotal / 100).toFixed(2) })),
+      subtotal: '58.48',
+      vat: '11.70',
+      total: (x.total.value / 100).toFixed(2),
+    },
+    receipt: { uploadId: staged.uploadId },
+  }
+  await save(purchase)
+  const again = await call('stageReceipt', { name: 'receipt-copy.pdf', bytes: pdfBytes })
+  const dupPlan = await call('preview', { action: { ...purchase, receipt: { uploadId: again.uploadId } } })
+  step('5b receipt stored and linked', (await call('records')).purchases.some((p) => p.receiptRef && p.source === 'receipt'))
+  step('6 duplicate receipt detected', Boolean(again.duplicateOf) && Boolean(dupPlan.blocked))
+
+  // OCR: a receipt drawn as a picture, read by Tesseract inside the app.
+  const c = document.createElement('canvas')
+  c.width = 1100
+  c.height = 700
+  const g = c.getContext('2d')
+  g.fillStyle = '#fff'
+  g.fillRect(0, 0, c.width, c.height)
+  g.fillStyle = '#000'
+  g.font = '34px Arial'
+  ;['QUICK PARTS DEPOT', 'Receipt No: R-55821', 'Date: 03/04/2025', 'Wiper blades 18.00', 'Subtotal 15.00', 'VAT 3.00', 'Total 18.00'].forEach((l, i) => g.fillText(l, 60, 80 + i * 80))
+  const png = await new Promise((ok) => c.toBlob(ok, 'image/png'))
+  const t0 = performance.now()
+  const o = await hooks.extract(png)
+  const ox = o.extraction
+  step('5c OCR of a photographed receipt', ox.source === 'ocr' && ox.total && ox.total.value === 1800, {
+    ms: Math.round(performance.now() - t0), total: ox.total, number: ox.receiptNumber, date: ox.purchaseDate, text: o.text.slice(0, 200),
+  })
+
+  // A malformed workbook is refused and the open one is untouched.
+  const bad = await tryCall('importWorkbook', { name: 'bad.xlsx', bytes: new TextEncoder().encode('PK\u0003\u0004 not really') })
+  const still = await call('status')
+  step('8 malformed workbook rejected', !bad.ok && still.active.id === r.workbookId)
+
+  r.ok = r.steps.every((s) => s.ok)
+  return r
+}
+
+/**
+ * Microsoft Excel, driven over COM from PowerShell: hold the workbook open
+ * and check JARVIS refuses to write, then reopen an exported copy and read
+ * the values back. Only run when Excel is installed.
+ */
+async function excelChecks(garage, workbookId, log) {
+  const { execFile } = require('node:child_process')
+  const ps = (script, ms = 90000) =>
+    new Promise((ok) => {
+      execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { timeout: ms, windowsHide: true }, (err, stdout, stderr) =>
+        ok({ code: err ? err.code ?? 1 : 0, out: String(stdout).trim(), err: String(stderr).trim().slice(0, 500) }),
+      )
+    })
+  const r = { steps: [] }
+  const step = (name, ok, detail) => r.steps.push({ name, ok: Boolean(ok), ...(detail ? { detail } : {}) })
+  const host = await garage.host()
+  const file = path.join(garage.root, 'workbooks', `${workbookId}.xlsx`)
+  const q = (p) => p.replace(/'/g, "''")
+
+  // 1. Excel holds the managed workbook open: a confirmed change must be refused, and the file unchanged.
+  const holder = require('node:child_process').spawn(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-Command', `$x = New-Object -ComObject Excel.Application; $x.DisplayAlerts = $false; $wb = $x.Workbooks.Open('${q(file)}', 0, $false); Write-Output 'open'; Start-Sleep -Seconds 25; $wb.Close($false); $x.Quit()`],
+    { windowsHide: true },
+  )
+  const opened = await new Promise((ok) => {
+    const t = setTimeout(() => ok(false), 60000)
+    holder.stdout.on('data', (d) => {
+      if (String(d).includes('open')) {
+        clearTimeout(t)
+        ok(true)
+      }
+    })
+    holder.on('exit', () => ok(false))
+  })
+  if (!opened) {
+    step('excel available', false)
+    return r
+  }
+  const before = fs.readFileSync(file)
+  const plan = await host.call('preview', { action: { type: 'add_customer', customer: { name: 'Locked Out' } } })
+  const commit = plan.ok ? await host.call('commit', { planId: plan.result.planId }) : plan
+  step('locked by Excel: write refused', !commit.ok && commit.error.code === 'locked', commit.ok ? 'saved!' : commit.error.code)
+  step('locked by Excel: file unchanged', Buffer.compare(before, fs.readFileSync(file)) === 0)
+  await new Promise((ok) => holder.on('exit', ok))
+
+  // After Excel lets go, the same kind of change goes through.
+  const p2 = await host.call('preview', { action: { type: 'add_customer', customer: { name: 'After Unlock' } } })
+  const c2 = p2.ok ? await host.call('commit', { planId: p2.result.planId }) : p2
+  step('after Excel closes: write succeeds', c2.ok, c2.ok ? undefined : c2.error)
+
+  // 2. Export, then reopen the export in Excel and read it back.
+  const dest = path.join(require('node:os').tmpdir(), `jarvis-garage-export-${Date.now()}.xlsx`)
+  await host.store.exportTo({ dest })
+  const read = await ps(`
+    $ErrorActionPreference = 'Stop'
+    $x = New-Object -ComObject Excel.Application; $x.DisplayAlerts = $false
+    try {
+      $wb = $x.Workbooks.Open('${q(dest)}', 0, $true)
+      $names = @(); foreach ($s in $wb.Worksheets) { $names += $s.Name }
+      $c = $wb.Worksheets.Item('Customers'); $v = $wb.Worksheets.Item('Vehicles'); $p = $wb.Worksheets.Item('Purchases')
+      $o = [ordered]@{
+        sheets = $names
+        name = $c.Range('B2').Text; phone = $c.Range('C2').Text; phoneFormat = $c.Range('C2').NumberFormat
+        reg = $v.Range('C2').Text; mileage = $v.Range('H2').Value2
+        total = $p.Range('J2').Value2; totalText = $p.Range('J2').Text; date = $p.Range('D2').Text; dateIsNumber = ($p.Range('D2').Value2 -is [double])
+        hasFormula = $c.Range('B2').HasFormula
+      }
+      $wb.Close($false)
+      $o | ConvertTo-Json -Compress
+    } finally { $x.Quit() }
+  `)
+  let got = null
+  try {
+    got = JSON.parse(read.out)
+  } catch {
+    got = null
+  }
+  step('10 export reopens in Excel', got && got.sheets.join(',') === 'Customers,Vehicles,Purchases,Activity Log', got ?? read)
+  step('10 values intact in Excel', got && got.name === 'James Wilson' && got.phone === '07700 900123' && got.phoneFormat === '@' && got.reg === 'AB18 XYZ' && got.mileage === 87000 && got.total === 70.18 && got.dateIsNumber && got.date === '12/03/2025', got)
+
+  // 3. A workbook Excel itself has saved must still be one JARVIS can write:
+  //    the import checks every sheet's XML for content it cannot keep, and
+  //    what Excel adds on a plain save must not trip that.
+  const resaved = path.join(require('node:os').tmpdir(), `jarvis-garage-excel-saved-${Date.now()}.xlsx`)
+  const save = await ps(`
+    $ErrorActionPreference = 'Stop'
+    $x = New-Object -ComObject Excel.Application; $x.DisplayAlerts = $false
+    try {
+      $wb = $x.Workbooks.Open('${q(dest)}', 0, $true)
+      $wb.Worksheets.Item('Customers').Range('H2').Value2 = 'Edited in Excel'
+      $wb.SaveAs('${q(resaved)}', 51)
+      $wb.Close($false)
+      Write-Output 'saved'
+    } finally { $x.Quit() }
+  `)
+  if (save.out.includes('saved')) {
+    const imp = await host.call('importWorkbook', { name: 'Saved by Excel.xlsx', bytes: new Uint8Array(fs.readFileSync(resaved)) })
+    const a = imp.ok ? imp.result.active : null
+    step('Excel-saved workbook imports writable', a && a.writable, a ? { blockers: a.blockers, problems: a.problems, warnings: a.warnings } : imp.error)
+    const p3 = a ? await host.call('preview', { action: { type: 'add_customer', customer: { name: 'After Excel Save' } } }) : null
+    const c3 = p3 && p3.ok ? await host.call('commit', { planId: p3.result.planId }) : p3
+    step('Excel-saved workbook accepts a write', c3 && c3.ok, c3 && !c3.ok ? c3.error : undefined)
+  } else step('Excel-saved workbook imports writable', false, save)
+
+  log.info('garage excel checks done')
+  r.exported = dest
+  r.ok = r.steps.every((s) => s.ok)
+  return r
+}
+
 function clipsFrom(dir) {
   if (!dir) return []
   return fs
@@ -147,30 +399,78 @@ function clipsFrom(dir) {
     .map((f) => ({ name: f, b64: fs.readFileSync(path.join(dir, f)).toString('base64') }))
 }
 
-async function runSelfTest({ win, out, audioDir, sttDevice, bridgeUrl, extra, log }) {
+async function runSelfTest({ win, out, audioDir, sttDevice, bridgeUrl, garage, extra, log }) {
   const started = Date.now()
   let report
   try {
+    // Watch the ignition screen from the start. Clap-to-start listens to the
+    // real microphone the whole time the screen is up, so a sharp sound in
+    // the room can power the app up before the boot check gets to the button;
+    // when that happens the report says so, and when, instead of failing on
+    // a missing button.
+    await win.webContents.executeJavaScript(`(() => {
+      const w = (window.__selftestIgnition = {
+        shownAtStart: Boolean(document.querySelector('button.ignition')),
+        goneAtMs: null,
+        clapsWhenGone: null,
+      })
+      const t0 = performance.now()
+      const mo = new MutationObserver(() => {
+        if (w.goneAtMs === null && !document.querySelector('button.ignition')) {
+          w.goneAtMs = Math.round(performance.now() - t0)
+          w.clapsWhenGone = window.__clap ? window.__clap.claps : null
+          mo.disconnect()
+        }
+      })
+      mo.observe(document.body, { childList: true, subtree: true })
+    })()`, true)
+    // Proof the interface itself rendered, not only that the page loaded:
+    // the ignition screen, then power up as a user would and let the boot
+    // sequence, the reactor and the voice loop start. First, before anything
+    // else touches the microphone: opening a second stream on it (the
+    // microphone check below) has been heard as a clap, and the garage and
+    // Excel steps add a minute or more of Excel starting and stopping.
+    const base = out.replace(/\.json$/i, '')
+    const shots = [`${base}-ignition.png`, `${base}-running.png`]
+    fs.writeFileSync(shots[0], (await win.webContents.capturePage()).toPNG())
+    const booted = await win.webContents.executeJavaScript(`(async () => {
+      const w = window.__selftestIgnition || {}
+      const button = document.querySelector('button.ignition')
+      let poweredBy = 'click'
+      if (button) button.click()
+      else if (w.shownAtStart && w.clapsWhenGone > 0) poweredBy = 'clap'
+      else return { error: 'no ignition button', ignition: w }
+      await new Promise((r) => setTimeout(r, 16000))
+      const v = window.__voice || {}
+      return {
+        poweredBy,
+        ...(poweredBy === 'clap' ? { clapAtMs: w.goneAtMs } : {}),
+        voiceEngine: v.engine,
+        voiceRunning: v.running,
+        voiceError: v.lastError,
+        canvas: Boolean(document.querySelector('canvas')),
+      }
+    })()`, true)
+    fs.writeFileSync(shots[1], (await win.webContents.capturePage()).toPNG())
+
     const clips = clipsFrom(audioDir)
     const page = await win.webContents.executeJavaScript(
       `(${inPage.toString()})(${JSON.stringify(clips)}, ${JSON.stringify(bridgeUrl)}, ${JSON.stringify(sttDevice || '')})`,
       true,
     )
-    // Proof the interface itself rendered, not only that the page loaded:
-    // the ignition screen, then power up as a user would and let the boot
-    // sequence, the reactor and the voice loop start.
-    const base = out.replace(/\.json$/i, '')
-    const shots = [`${base}-ignition.png`, `${base}-running.png`]
-    fs.writeFileSync(shots[0], (await win.webContents.capturePage()).toPNG())
-    const booted = await win.webContents.executeJavaScript(`(async () => {
-      const button = document.querySelector('button.ignition')
-      if (!button) return { error: 'no ignition button' }
-      button.click()
-      await new Promise((r) => setTimeout(r, 16000))
-      const v = window.__voice || {}
-      return { voiceEngine: v.engine, voiceRunning: v.running, voiceError: v.lastError, canvas: Boolean(document.querySelector('canvas')) }
-    })()`, true)
-    fs.writeFileSync(shots[1], (await win.webContents.capturePage()).toPNG())
+
+    try {
+      page.garage = await win.webContents.executeJavaScript(`(${garageInPage.toString()})()`, true)
+    } catch (err) {
+      page.garage = { error: String(err && err.message ? err.message : err) }
+    }
+    if (garage && page.garage && page.garage.workbookId && process.platform === 'win32') {
+      try {
+        page.garageExcel = await excelChecks(garage, page.garage.workbookId, log)
+      } catch (err) {
+        page.garageExcel = { error: String(err && err.stack ? err.stack : err) }
+      }
+    }
     report = { ok: true, page, booted, screenshots: shots }
   } catch (err) {
     report = { ok: false, error: String(err && err.stack ? err.stack : err) }

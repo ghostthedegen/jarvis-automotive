@@ -40,6 +40,30 @@ const RUNTIMES = [
     files: ['ort-wasm-simd-threaded.jsep.mjs', 'ort-wasm-simd-threaded.jsep.wasm'],
     marker: 'ort-wasm-simd-threaded.jsep.wasm',
   },
+  {
+    // Receipt OCR (src/lib/garage/extract.ts). The worker, the LSTM-only
+    // cores it chooses between by CPU feature, and English — all from our own
+    // origin, so a receipt is read on this computer and no CDN is ever asked.
+    what: 'the receipt text-recognition worker',
+    from: 'node_modules/tesseract.js/dist',
+    to: 'public/tesseract',
+    files: ['worker.min.js'],
+    marker: 'worker.min.js',
+  },
+  {
+    what: 'the receipt text-recognition runtime',
+    from: 'node_modules/tesseract.js-core',
+    to: 'public/tesseract/core',
+    files: ['tesseract-core-lstm.wasm.js', 'tesseract-core-simd-lstm.wasm.js', 'tesseract-core-relaxedsimd-lstm.wasm.js'],
+    marker: 'tesseract-core-simd-lstm.wasm.js',
+  },
+  {
+    what: 'the receipt text-recognition language data',
+    from: 'node_modules/@tesseract.js-data/eng/4.0.0_best_int',
+    to: 'public/tesseract/lang',
+    files: ['eng.traineddata.gz'],
+    marker: 'eng.traineddata.gz',
+  },
 ]
 
 export function vendorWasm() {

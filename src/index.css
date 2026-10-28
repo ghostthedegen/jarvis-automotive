@@ -3198,3 +3198,87 @@ button.ax-vis-card:focus-visible {
 .ld-settings { margin-top: 8px; font-size: 12px; align-items: center; }
 .ld-settings label { display: inline-flex; align-items: center; gap: 4px; color: var(--ax-dim); }
 .ld-num { width: 64px; flex: none !important; }
+
+/* ---------------------------------------------------------------------------
+   Garage Records (src/ui/GarageRecords.tsx). Sits in the diagnostics
+   workspace's place and reuses its .sw-* parts; only what is new is here.
+   --------------------------------------------------------------------------- */
+
+.gr-p { margin: 0 0 6px; }
+.gr-p:last-child { margin-bottom: 0; }
+.gr-ok {
+  display: flex;
+  gap: 12px;
+  align-items: baseline;
+  justify-content: space-between;
+  margin: 8px 16px 0;
+  padding: 8px 12px;
+  border: 1px solid rgba(110, 231, 160, 0.45);
+  border-radius: 8px;
+  background: rgba(110, 231, 160, 0.07);
+  color: #c9f7dc;
+  font-size: 12px;
+}
+.gr-inline { margin: 8px 0; }
+.gr-filter { margin-left: auto; align-self: center; max-width: 200px; padding: 4px 8px; font-size: 12px; }
+.gr-row { cursor: pointer; }
+.gr-row:hover td { background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.gr-on td { background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.gr-items { max-width: 320px; overflow-wrap: anywhere; }
+
+.gr-preview {
+  margin-bottom: 14px;
+  padding: 12px;
+  border: 1px solid var(--accent);
+  border-radius: 10px;
+  background: rgba(8, 22, 40, 0.75);
+  box-shadow: 0 0 22px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+.gr-preview.gr-blocked { border-color: rgba(255, 107, 107, 0.6); box-shadow: none; }
+.gr-preview-head { display: flex; flex-direction: column; gap: 2px; margin-bottom: 10px; }
+.gr-preview-head strong { color: #fff; letter-spacing: 0.04em; }
+.gr-change { margin-bottom: 10px; }
+.gr-change-head { display: flex; gap: 8px; align-items: baseline; margin-bottom: 4px; color: #fff; }
+.gr-change-head .sw-tag { margin-left: 0; }
+.gr-diff th { width: 30%; text-transform: none; letter-spacing: 0; font-size: 12px; border-bottom: 1px solid rgba(84, 168, 255, 0.08); }
+.gr-before { color: var(--ax-dim); text-decoration: line-through; text-decoration-color: rgba(255, 107, 107, 0.5); }
+.gr-after { color: #fff; }
+.gr-ack { display: flex; gap: 8px; align-items: flex-start; margin: 8px 0 10px; font-size: 12px; color: #ffd9a0; }
+.gr-pick { width: 100%; justify-content: flex-start; white-space: normal; text-align: left; }
+
+.gr-detail .sw-kv { margin-bottom: 14px; }
+.gr-op { display: flex; gap: 10px; align-items: center; justify-content: space-between; flex-wrap: wrap; padding: 6px 8px; border-bottom: 1px solid rgba(84, 168, 255, 0.08); }
+
+.gr-fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px 14px; }
+.gr-field { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--ax-dim); text-transform: uppercase; letter-spacing: 0.05em; }
+.gr-field .sw-in { text-transform: none; letter-spacing: 0; }
+.gr-in-uncertain { border-color: var(--ax-warn) !important; }
+.gr-in-missing { border-style: dashed !important; }
+.gr-wide { width: 100%; min-width: 180px; }
+.gr-narrow { width: 80px; }
+.gr-badge {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  vertical-align: middle;
+}
+.gr-confirmed { border: 1px solid rgba(110, 231, 160, 0.6); color: #8ff0b8; }
+.gr-uncertain { border: 1px solid var(--ax-warn); color: var(--ax-warn); background: rgba(255, 181, 71, 0.12); }
+.gr-missing { border: 1px dashed var(--ax-line-hot); color: var(--ax-faint); }
+.gr-edited { border: 1px solid var(--ax-line-hot); color: #cfe5ff; }
+.gr-text {
+  max-height: 220px;
+  overflow: auto;
+  margin: 8px 0 0;
+  padding: 10px;
+  border: 1px solid var(--ax-line);
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.3);
+  color: var(--ax-dim);
+  font: 11px/1.45 'JetBrains Mono', ui-monospace, monospace;
+  white-space: pre-wrap;
+}

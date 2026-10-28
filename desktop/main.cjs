@@ -39,6 +39,7 @@ const { createLog } = require('./lib/log.cjs')
 const { loadConfig } = require('./lib/config.cjs')
 const { createBridgeSupervisor } = require('./lib/bridge.cjs')
 const { createUpdater } = require('./lib/updater.cjs')
+const { registerGarage } = require('./lib/garage.cjs')
 const sec = require('./lib/security.cjs')
 
 /**
@@ -218,6 +219,15 @@ function main() {
       if (!sec.isTrusted(event.senderFrame?.url ?? '', trusted)) return
       updater.setUnsaved(list)
     })
+    const garage = registerGarage({
+      app,
+      ipcMain,
+      dialog,
+      shell,
+      isTrusted: (url) => sec.isTrusted(url, trusted),
+      getWindow: () => (win && !win.isDestroyed() ? win : null),
+      log,
+    })
     ipcMain.on('jarvis:log', (event, level, message) => {
       if (!sec.isTrusted(event.senderFrame?.url ?? '', trusted)) return
       const lvl = level === 'error' || level === 'warn' ? level : 'info'
@@ -242,6 +252,7 @@ function main() {
           audioDir: argValue('self-test-audio'),
           sttDevice: argValue('self-test-stt-device'),
           bridgeUrl: config.bridge.url,
+          garage,
           log,
           extra: () => ({
             versions: { app: app.getVersion(), electron: process.versions.electron, chrome: process.versions.chrome },

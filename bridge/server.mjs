@@ -23,6 +23,7 @@ import { chromeAvailable, chromeServer } from './chrome.mjs'
 import { visionServer } from './vision.mjs'
 import { visualsServer } from './visuals.mjs'
 import { webServer, deniedService } from './web.mjs'
+import { garageServer, handleGarageHttp } from './garage.mjs'
 import { homedir, tmpdir } from 'node:os'
 import { readFileSync, realpathSync } from 'node:fs'
 import { readFile, realpath, stat } from 'node:fs/promises'
@@ -379,6 +380,10 @@ function decideTool(name) {
     // is fetched, signed in to or submitted.
     if (server === 'jarvis_web') return true
 
+    // Garage records. The tool only PROPOSES: it puts a preview on screen and
+    // the mechanic confirms it there, so there is nothing here to withhold.
+    if (server === 'jarvis_garage') return true
+
     const tool = mcpToolOf(name)
     if (EFFECTFUL_VERB.test(tool) && !VETO_EXEMPT.has(`${server}__${tool}`)) {
       return ALLOW_WRITES
@@ -590,6 +595,14 @@ Your eyes:
   will see it. Curiosity is not a reason.
 - Describe a watch as a sequence — what changed between the frames — not as a
   list of pictures. They know what their own hands look like.
+
+Garage records:
+- The garage keeps customers, vehicles and purchases in a workbook. When the
+  mechanic asks to add, find, change or show any of them, use \`garage_action\`.
+- You only propose. The change appears on the Garage Records screen and the
+  mechanic confirms it there. Never say it has been saved; say it is ready to
+  confirm. Put in only what they said — never a guessed number, date or name.
+- Customer details are not given to you and must not be read aloud.
 
 Using tools:
 - You have real tools on this machine. Use them rather than guessing.
@@ -839,6 +852,18 @@ const handleRequest = async (req, res) => {
   if (req.method === 'OPTIONS') {
     res.writeHead(204, cors)
     return res.end()
+  }
+
+  // Garage records for the browser build (the desktop app uses IPC instead).
+  if (req.method === 'POST' && req.url === '/garage') {
+    try {
+      return await handleGarageHttp(req, res, cors, originAllowed)
+    } catch (err) {
+      console.error('[jarvis] /garage failed:', err?.code ?? err?.name ?? 'error')
+      if (res.headersSent) return res.destroy()
+      res.writeHead(500, cors)
+      return res.end('garage records failed')
+    }
   }
 
   if (req.method === 'GET' && req.url === '/health') {
@@ -1472,6 +1497,8 @@ wss.on('connection', (socket) => {
     if (name.startsWith('mcp__jarvis_ui__')) return
     // Pictures beside the answer are the display too, not work being done.
     if (name === 'mcp__jarvis_auto__show_visuals') return
+    // So is a garage preview: it is on the Garage Records screen.
+    if (name === 'mcp__jarvis_garage__garage_action') return
     if (decideTool(name)) return sendTurn({ type: 'tool', name })
     if (id) heldTools.set(id, name)
   }
@@ -1512,6 +1539,9 @@ wss.on('connection', (socket) => {
         jarvis_auto: visualsServer(ask, () => answering),
         // Google and eBay UK, opened in the browser the interface is in.
         jarvis_web: webServer(ask, () => answering),
+        // Garage records: a structured proposal, previewed and confirmed on
+        // screen. Never the records themselves.
+        jarvis_garage: garageServer(ask, () => answering),
       },
       // A plain system prompt, not the claude_code preset. The preset is
       // tuned for a coding agent — verbose, file-oriented, and a large chunk

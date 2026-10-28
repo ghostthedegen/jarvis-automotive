@@ -25,6 +25,7 @@ import builder from 'electron-builder'
 import yaml from 'js-yaml'
 import { sourceState, verifyDist } from '../../scripts/build-manifest.mjs'
 import { stamp } from './stamp-build.mjs'
+import { bundleGarage } from './bundle-garage.mjs'
 
 const installer = process.argv.includes('--installer')
 const pkg = JSON.parse(readFileSync('package.json', 'utf8'))
@@ -33,6 +34,8 @@ if (!/^\d{1,6}\.\d{1,6}\.\d{1,9}$/.test(version)) throw new Error(`not a release
 
 const source = sourceState()
 const built = verifyDist('dist', source)
+// Garage records' host, rebuilt from the source being packaged (it is not in dist/).
+await bundleGarage()
 const info = stamp(process.env, { source: source.fingerprint, interfaceBuiltAt: built.builtAt })
 const test = info.channel === 'test'
 

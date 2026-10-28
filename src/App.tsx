@@ -7,6 +7,9 @@ import { Diagnostics } from './ui/Diagnostics'
 import { InputDeck } from './ui/InputDeck'
 import { Shell } from './ui/Shell'
 import { ScanWorkspace } from './ui/ScanWorkspace'
+import { GarageRecords, pickReceiptFile } from './ui/GarageRecords'
+import { proposeFromModel, runCommand, useGarage } from './garageStore'
+import { matchGarageCommand, type GarageCommand } from './lib/garage/commands'
 import { useScan, takeContext, forgetContext } from './scanStore'
 import { Lightbox } from './ui/Visuals'
 import { useStore } from './store'
@@ -31,6 +34,7 @@ import {
   watchCapture,
   watchVisuals,
   watchOpenLink,
+  watchGarage,
   watchDenied,
   watchUi,
   watchConnection,
@@ -120,6 +124,8 @@ export default function App() {
    * brake pads" would have nothing for "it" to mean.
    */
   const asides = useRef<string[]>([])
+  /** Whether the turn about to run was typed or spoken, for the garage activity log. */
+  const inputSource = useRef<'chat' | 'voice'>('voice')
   /**
    * Moves whenever Voice Mode or Voice Response changes. A turn only speaks
    * while it still matches the value it started with, so switching mid-answer
@@ -214,6 +220,29 @@ export default function App() {
   }
 
   /**
+   * A garage records command recognised on this computer (lib/garage/commands):
+   * previewed against the workbook, shown in Garage Records, and answered in a
+   * line. Nothing about it goes to the model — not the name, not the number.
+   * The model is only told, on the next turn, that the interface handled one.
+   */
+  const answerGarage = async (cmd: GarageCommand, turnId: string, spk: ReturnType<typeof createSpeaker>) => {
+    const s = store.getState()
+    let line: string
+    try {
+      line = await runCommand(cmd, inputSource.current, pickReceiptFile)
+    } catch (err) {
+      console.error('[garage] command failed:', (err as Error)?.name ?? 'error')
+      line = 'Garage records could not do that, sir.'
+    }
+    s.ensureTurn(turnId)
+    s.setPhase('speaking')
+    s.appendToLastTurn(line)
+    spk.push(line)
+    if (usingBridge) asides.current.push('(Context: the interface itself just handled a garage records request on screen; its details stay on screen.)')
+    return line
+  }
+
+  /**
    * "Read the full explanation aloud": the previous answer, all of it, spoken.
    * Nothing goes to the model — the words are already on screen. With Voice
    * Response off it says so on screen rather than overriding the switch.
@@ -241,13 +270,17 @@ export default function App() {
     /** Voice settings unchanged since this turn began: it may still speak. */
     const voiceLive = () => myAudio === audioEpoch.current
 
+    // Garage records commands are handled here, on this computer: customer
+    // details in them never reach the model. "Confirm" only means something
+    // while a preview is waiting for it.
+    const garageCmd = matchGarageCommand(said, { pending: !!useGarage.getState().pending })
     // Only an utterance that is wholly an open or search command, nothing more.
-    const command = matchOpenCommand(said)
+    const command = garageCmd ? null : matchOpenCommand(said)
     const local = command ? buildLink(command) : null
     // "More detail" and "read it all out" are about the previous answer, so
     // the mechanic never has to repeat the question.
-    const request = local ? null : detailRequest(said)
-    const trace = beginTrace(said, local || request === 'read-full' ? 'local' : 'model')
+    const request = local || garageCmd ? null : detailRequest(said)
+    const trace = beginTrace(said, local || garageCmd || request === 'read-full' ? 'local' : 'model')
 
     clearIdle()
     const s = store.getState()
@@ -289,7 +322,12 @@ export default function App() {
       let text: string
       /** The bridge is still putting this answer's pictures up. */
       let presenting = false
-      if (local) {
+      if (garageCmd) {
+        mark(trace, 'sent')
+        text = await answerGarage(garageCmd, turnId, spk)
+        mark(trace, 'firstText')
+        requestAnimationFrame(() => mark(trace, 'firstShown'))
+      } else if (local) {
         mark(trace, 'sent')
         text = answerLocally(local, turnId, spk)
         mark(trace, 'firstText')
@@ -432,8 +470,9 @@ export default function App() {
       }
 
       // The bridge keeps conversation state in its own session, so history is
-      // only threaded through on the direct path.
-      if (!usingBridge) {
+      // only threaded through on the direct path. A garage command never is:
+      // it was handled here precisely so its customer details stay here.
+      if (!usingBridge && !garageCmd) {
         history.current.push({ role: 'user', content: said })
         history.current.push({ role: 'assistant', content: text || '…' })
         if (history.current.length > 16) {
@@ -470,6 +509,7 @@ export default function App() {
         // cut him off; now he has finished, it is the next turn.
         const next = queued.current
         queued.current = ''
+        if (next) inputSource.current = 'chat'
         if (next) void respond(next)
         // Stay open. Having to say his name again to add one more sentence is
         // the difference between a conversation and a vending machine. How long
@@ -610,6 +650,7 @@ export default function App() {
     }
     // Anything half-said is superseded by what was typed.
     voice.current?.cancel()
+    inputSource.current = 'chat'
     void respond(said)
   }
 
@@ -658,6 +699,7 @@ export default function App() {
       return
     }
 
+    inputSource.current = 'voice'
     void respond(said)
   }
 
@@ -812,6 +854,13 @@ export default function App() {
       store.getState().addWebNote(id, { kind: 'link', label: link.label, url: link.url, opened })
       return { summary: describeOpen(link, opened) }
     })
+
+    /**
+     * A garage records proposal from the model. Untrusted, and handled like
+     * the local commands: previewed on screen, confirmed by the mechanic. The
+     * reply says what is on screen and carries no record details.
+     */
+    watchGarage(async (raw) => ({ summary: await proposeFromModel(raw) }))
 
     /** A web service turned JARVIS away. Said on screen, by name. */
     watchDenied((d) => {
@@ -1200,6 +1249,7 @@ export default function App() {
       <Scene />
       <Shell onTalk={beginTurn} onAsk={submitText} />
       <ScanWorkspace onAsk={submitText} />
+      <GarageRecords />
       <Hud />
       <Boot />
       <Diagnostics />

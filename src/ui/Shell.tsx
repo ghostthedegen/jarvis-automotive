@@ -4,6 +4,7 @@ import { activeCase, useScan } from '../scanStore'
 import { vehicles } from '../lib/scan/cases'
 import { ANALYSE_PROMPT } from '../lib/scan/context'
 import { pickScanFile } from './ScanWorkspace'
+import { useGarage } from '../garageStore'
 
 /**
  * The workshop console: everything fixed around the reactor.
@@ -18,7 +19,8 @@ import { pickScanFile } from './ScanWorkspace'
  * browser, and the row says exactly that. The vehicle list is built from saved
  * cases, not filled with sample cars.
  *
- * Diagnostics, Vehicles and Reports open the scan workspace (ScanWorkspace.tsx).
+ * Diagnostics, Vehicles and Reports open the scan workspace (ScanWorkspace.tsx);
+ * Records opens Garage Records (GarageRecords.tsx), in the same place.
  * Sections the console will still grow into (the workshop tools) are present
  * but marked as coming, so nothing has to move when they arrive.
  */
@@ -88,6 +90,13 @@ const PATHS: Record<string, ReactNode> = {
     </>
   ),
   chevron: <path d="m9 6 6 6-6 6" />,
+  customers: (
+    <>
+      <circle cx="9" cy="8" r="3.2" />
+      <path d="M3 19.5c.6-3.3 3-5 6-5s5.4 1.7 6 5" />
+      <path d="M15.5 5.2a3 3 0 0 1 0 5.6M17.5 14.8c1.8.6 3 2.2 3.5 4.7" />
+    </>
+  ),
 }
 
 export function Icon({ name, size = 20 }: { name: keyof typeof PATHS; size?: number }) {
@@ -224,14 +233,20 @@ function SystemStatus() {
 const TABS = [
   { id: 'assistant', label: 'AI Assistant', live: true },
   { id: 'diagnostics', label: 'Vehicle Diagnostics', live: true },
+  { id: 'records', label: 'Garage Records', live: true },
   { id: 'workshop', label: 'Workshop Tools', live: false },
 ] as const
 
 function TopBar({ onTalk }: { onTalk: () => void }) {
   const sys = useSystems()
   const scanOpen = useScan((s) => s.open)
-  const current = scanOpen ? 'diagnostics' : 'assistant'
-  const go = (id: string) => (id === 'diagnostics' ? useScan.getState().show() : useScan.getState().hide())
+  const recordsOpen = useGarage((s) => s.open)
+  const current = scanOpen ? 'diagnostics' : recordsOpen ? 'records' : 'assistant'
+  const go = (id: string) => {
+    if (id === 'records') return useGarage.getState().show()
+    useGarage.getState().hide()
+    return id === 'diagnostics' ? useScan.getState().show() : useScan.getState().hide()
+  }
   const tuning = useStore((s) => s.tuning)
   const setTuning = useStore((s) => s.setTuning)
   const listening = sys.phase === 'listening' || sys.phase === 'waking'
@@ -307,14 +322,20 @@ function SideNav() {
   const scanTab = useScan((s) => s.tab)
   const hasCase = useScan((s) => s.activeId !== null)
   const show = useScan((s) => s.show)
-  const hide = useScan((s) => s.hide)
+  const hideScan = useScan((s) => s.hide)
+  const recordsOpen = useGarage((s) => s.open)
+  const hide = () => {
+    hideScan()
+    useGarage.getState().hide()
+  }
 
   const items: { icon: keyof typeof PATHS; label: string; act?: () => void; on?: boolean }[] = [
-    { icon: 'home', label: 'Home', on: !scanOpen, act: hide },
+    { icon: 'home', label: 'Home', on: !scanOpen && !recordsOpen, act: hide },
     { icon: 'chat', label: 'Chat', act: () => setDraft(useStore.getState().draft, true) },
     { icon: 'car', label: 'Diagnostics', on: scanOpen && scanTab !== 'cases' && scanTab !== 'report', act: () => show('findings') },
     { icon: 'db', label: 'Vehicles', on: scanOpen && scanTab === 'cases', act: () => show('cases') },
     { icon: 'report', label: 'Reports', on: scanOpen && scanTab === 'report', act: () => show(hasCase ? 'report' : 'cases') },
+    { icon: 'customers', label: 'Records', on: recordsOpen, act: () => useGarage.getState().show() },
     { icon: 'wrench', label: 'Tools' },
     { icon: 'gear', label: 'Settings', act: () => setTuning(true) },
   ]
