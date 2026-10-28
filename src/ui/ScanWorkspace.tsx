@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type DragEvent, type ReactNode } from 'react'
 import { useStore } from '../store'
 import { activeCase, useScan, type ScanTab } from '../scanStore'
+import { useUnsaved } from '../unsaved'
 import { importFile, importSample, ImportError, SAMPLES } from '../lib/scan/importer'
 import { ANALYSE_PROMPT, evidence, where } from '../lib/scan/context'
 import { customerReport } from '../lib/scan/report'
@@ -111,6 +112,7 @@ function Vehicle({ c }: { c: ScanCase }) {
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState<VehicleInfo>({})
   const r = c.report
+  useUnsaved('Vehicle details being edited', editing)
 
   const save = () => {
     update(c.id, (x) => {
@@ -334,6 +336,9 @@ function Review({ c }: { c: ScanCase }) {
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => setNotes(c.notes), [c.id, c.notes])
+  useUnsaved('Technician notes not saved', notes !== c.notes)
+  useUnsaved('A test result not added', !!(test.test.trim() || test.result.trim()))
+  useUnsaved('A finding not added', !!(f.title.trim() || f.evidence.trim()))
 
   const putFinding = (finding: Finding) => {
     let failed: string | null = null
@@ -460,6 +465,7 @@ function Report({ c }: { c: ScanCase }) {
   const [text, setText] = useState(c.customerReport ?? generated)
   const [copied, setCopied] = useState(false)
   useEffect(() => setText(c.customerReport ?? customerReport(c)), [c])
+  useUnsaved('Customer report edits not saved', text !== (c.customerReport ?? generated))
 
   return (
     <Section

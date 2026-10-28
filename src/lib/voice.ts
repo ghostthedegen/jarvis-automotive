@@ -1,8 +1,11 @@
-import { BRIDGE_HTTP_URL, WAKE_BARE_NAME } from '../config'
+import { BRIDGE_HTTP_URL, STT_ENGINE, WAKE_BARE_NAME } from '../config'
 import { getMic, MicReleasedError } from './audio'
 import { speakingNow } from './tts'
 import { startVad, type Vad } from './vad'
 import { caps } from './capabilities'
+import { isDesktop } from './desktop'
+import { chooseInputEngine } from './inputEngine'
+import { transcribeLocal, warmLocalStt } from './localStt'
 import { noteVoice } from './timing'
 import {
   wakePattern,
@@ -207,7 +210,8 @@ export function unconsumed(now: string, before: string): string {
  * apart in one glance.
  */
 export const diag = {
-  /** Which input engine is running: 'elevenlabs' (VAD+Scribe) or 'browser'. */
+  /** Which input engine is running: 'elevenlabs' (VAD+Scribe), 'local'
+   *  (VAD+on-device Whisper) or 'browser'. */
   engine: 'browser',
   /** Whether the microphone pipeline is live. */
   running: false,
@@ -234,7 +238,7 @@ export const diag = {
   ignored: 0,
   /** Times "Hi Jarvis" stopped him. */
   interrupts: 0,
-  /** Transcription failures (network, or the bridge speech proxy). */
+  /** Transcription failures (network, the bridge speech proxy, or the local model). */
   restarts: 0,
   /** Milliseconds the last transcription round-trip took. */
   idleMs: 0,
@@ -274,12 +278,19 @@ function assemblerFor(h: VoiceHandlers) {
 /**
  * Pick the voice engine and start it.
  *
- * Two engines, chosen by what the bridge reported at boot (see capabilities.ts):
+ * Three engines, chosen by what the bridge reported at boot (see
+ * capabilities.ts), where the page is running, and VITE_STT_ENGINE (see
+ * inputEngine.ts for the rule):
  *   - ElevenLabs available -> local voice-activity detection for instant
  *     barge-in, and ElevenLabs Scribe for the words. The reliable path.
- *   - nothing configured -> the browser's own SpeechRecognition, so a student
- *     with no keys still has a working assistant. Less robust, but free and
- *     zero-setup, and guarded by a heartbeat so its silent death is recovered.
+ *   - nothing configured, in Chrome -> the browser's own SpeechRecognition, so
+ *     a student with no keys still has a working assistant. Less robust, but
+ *     free and zero-setup, and guarded by a heartbeat so its silent death is
+ *     recovered.
+ *   - nothing configured, in the desktop app -> the same voice-activity
+ *     detection as ElevenLabs, with Whisper on this machine for the words.
+ *     Electron has no Google speech service, so the browser engine would fail
+ *     on every session there.
  *
  * The microphone is opened once here so a denied permission is reported loudly
  * rather than surfacing later as an unexplained deafness, whichever engine runs.
@@ -298,12 +309,52 @@ export async function startVoice(h: VoiceHandlers): Promise<Voice> {
     )
     return NO_VOICE
   }
-  diag.engine = caps().stt ? 'elevenlabs' : 'browser'
-  return caps().stt ? startElevenVoice(h) : startBrowserVoice(h)
+  const engine = chooseInputEngine({
+    preference: STT_ENGINE,
+    scribe: caps().stt,
+    browserRecognition: Boolean(
+      (window as any).SpeechRecognition ?? (window as any).webkitSpeechRecognition,
+    ),
+    desktop: isDesktop(),
+  })
+  diag.engine = engine === 'scribe' ? 'elevenlabs' : engine
+  if (engine === 'browser') return startBrowserVoice(h)
+  if (engine === 'local') {
+    // Start the download now, so it overlaps whatever comes before the first
+    // segment rather than delaying that segment's words.
+    warmLocalStt()
+    return startSegmentVoice(h, localTranscriber)
+  }
+  return startSegmentVoice(h, scribeTranscriber)
 }
 
-/** VAD + ElevenLabs Scribe. */
-async function startElevenVoice(h: VoiceHandlers): Promise<Voice> {
+/** What became of one segment at the transcriber. */
+type Transcribed = { text: string } | { failed: string }
+type Transcriber = (audio: Blob) => Promise<Transcribed>
+
+/** ElevenLabs Scribe, through the bridge, which holds the key. */
+const scribeTranscriber: Transcriber = async (audio) => {
+  const res = await fetch(`${BRIDGE_HTTP_URL}/stt`, {
+    method: 'POST',
+    headers: { 'content-type': audio.type || 'audio/webm' },
+    body: audio,
+  })
+  if (!res.ok) return { failed: `stt ${res.status}` }
+  const { text } = (await res.json()) as { text?: string }
+  return { text: text ?? '' }
+}
+
+/** Whisper on this machine (localStt.ts). A load failure is a failure here. */
+const localTranscriber: Transcriber = async (audio) => {
+  try {
+    return { text: await transcribeLocal(audio) }
+  } catch (err) {
+    return { failed: `local stt: ${String((err as Error)?.message ?? err)}` }
+  }
+}
+
+/** VAD + a transcriber: ElevenLabs Scribe, or Whisper on this machine. */
+async function startSegmentVoice(h: VoiceHandlers, transcriber: Transcriber): Promise<Voice> {
   let lastWake = 0
   let lastInterrupt = 0
   let vad: Vad | null = null
@@ -397,7 +448,7 @@ async function startElevenVoice(h: VoiceHandlers): Promise<Voice> {
   }
 
   /**
-   * Send one captured segment to the bridge and act on the words.
+   * Send one captured segment to the transcriber and act on the words.
    *
    * The mode is re-read here as well as at capture: a segment recorded while
    * he spoke is only ever searched for "Hi Jarvis" (`guarded`), but one
@@ -410,20 +461,16 @@ async function startElevenVoice(h: VoiceHandlers): Promise<Voice> {
     const mine = epoch
     const t0 = performance.now()
     try {
-      const res = await fetch(`${BRIDGE_HTTP_URL}/stt`, {
-        method: 'POST',
-        headers: { 'content-type': blob.type || 'audio/webm' },
-        body: blob,
-      })
+      const result = await transcriber(blob)
       diag.idleMs = Math.round(performance.now() - t0)
-      if (!res.ok) {
+      if ('failed' in result) {
         diag.restarts++
-        diag.lastError = `stt ${res.status}`
-        drop(`transcription failed (${res.status})`)
+        diag.lastError = result.failed
+        drop(`transcription failed (${result.failed})`)
         if (mode !== 'wake') nothingNew()
         return
       }
-      const { text } = (await res.json()) as { text?: string }
+      const { text } = result
       // Cancelled while the request was out (the user typed instead).
       if (mine !== epoch) return
       const said = (text ?? '').trim()

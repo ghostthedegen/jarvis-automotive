@@ -1,0 +1,189 @@
+# Windows release: every push to main is tested, packaged, signed and offered
+# to installed copies of JARVIS. See desktop/UPDATES.md.
+#
+# Nothing else triggers it: not branches, not pull requests, not manual runs.
+# So the only code a garage PC is ever offered is code that reached main.
+#
+# Repository configuration (Settings -> Secrets and variables -> Actions):
+#   vars.UPDATE_FEED_URL          base URL installed copies read latest.json from
+#   vars.UPDATE_KEY_ID            id of the signing key in desktop/update-keys.json
+#   vars.UPDATE_RELEASES_REPO     owner/name of the repository whose Releases host the feed
+#   secrets.JARVIS_UPDATE_SIGNING_KEY   Ed25519 private key (PKCS#8 PEM)
+#   secrets.UPDATE_RELEASES_TOKEN       fine-grained token: Contents read/write on UPDATE_RELEASES_REPO only
+# Until UPDATE_FEED_URL is set only the checks run; nothing is packaged or published.
+
+name: Release (Windows)
+
+on:
+  push:
+    branches: [main]
+
+# No token permissions unless a job asks for them.
+permissions: {}
+
+# One release at a time, in push order. A newer push queues behind a running
+# one and replaces any older queued run; the publish job also re-checks that
+# its commit is still the head of main, and that its version is newer than
+# the published one, so an older build can never replace a newer release.
+concurrency:
+  group: release-main
+  cancel-in-progress: false
+
+env:
+  NODE_VERSION: 24.22.1
+
+jobs:
+  verify:
+    name: Lint, test, build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build
+      - name: The build left the checkout untouched
+        run: test -z "$(git status --porcelain)" || { git status --porcelain; exit 1; }
+      - name: Release version
+        id: version
+        # major.minor from package.json, patch = this workflow's run number:
+        # unique, and increasing with every push to main.
+        env:
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          base=$(node -p "require('./package.json').version.split('.').slice(0, 2).join('.')")
+          echo "version=${base}.${RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+
+  package:
+    name: Windows installer
+    needs: verify
+    if: vars.UPDATE_FEED_URL != ''
+    runs-on: windows-2025
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - run: npm ci
+      - run: npm run build
+      - name: Package
+        # stamp-build.mjs refuses a stable build from a tree with any change
+        # not in this commit.
+        env:
+          JARVIS_UPDATE_CHANNEL: stable
+          JARVIS_RELEASE_VERSION: ${{ needs.verify.outputs.version }}
+          JARVIS_UPDATE_FEED: ${{ vars.UPDATE_FEED_URL }}
+          JARVIS_BUILD_COMMIT: ${{ github.sha }}
+        run: node desktop/scripts/pack.mjs --installer
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installer
+          path: release/JARVIS-Automotive-Setup-${{ needs.verify.outputs.version }}.exe
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    name: Sign and publish
+    needs: [verify, package]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.verify.outputs.version }}
+      FEED: ${{ vars.UPDATE_FEED_URL }}
+      KEY_ID: ${{ vars.UPDATE_KEY_ID }}
+      RELEASES_REPO: ${{ vars.UPDATE_RELEASES_REPO }}
+      REPO: ${{ github.repository }}
+      SHA: ${{ github.sha }}
+    steps:
+      # Only for the two Node-built-ins scripts below. No npm install in this
+      # job: no third-party code runs next to the signing key.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: installer
+          path: release
+
+      - name: Still the newest commit on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          head=$(gh api "repos/${REPO}/commits/main" --jq .sha)
+          if [ "$head" != "$SHA" ]; then
+            echo "main has moved on to $head; that run publishes, not this one."
+            exit 1
+          fi
+
+      - name: Newer than the published release
+        # Fails closed: publishes only when both the feed's signed manifest and
+        # the releases repository agree this version is newer — or when both
+        # confirm there has never been a release. Anything unreadable stops it.
+        env:
+          GH_TOKEN: ${{ secrets.UPDATE_RELEASES_TOKEN }}
+        run: |
+          set -euo pipefail
+          code=$(curl -sSL -o published.json -w '%{http_code}' "${FEED%/}/latest.json") || code=000
+          tag=$(gh release view --repo "${RELEASES_REPO}" --json tagName --jq .tagName 2>/dev/null) || tag=""
+          if [ -z "$tag" ] && [ "$(gh release list --repo "${RELEASES_REPO}" --limit 1 --json tagName --jq length)" != "0" ]; then
+            echo "could not read the latest release of ${RELEASES_REPO}"; exit 1
+          fi
+          CODE="$code" TAG="$tag" node -e '
+            const up = require("./desktop/lib/updater.cjs")
+            const { VERSION, CODE, TAG } = process.env
+            const fail = (m) => { console.error("refusing to publish: " + m); process.exit(1) }
+            if (CODE === "404" && !TAG) { console.log("first release"); process.exit(0) }
+            if (CODE !== "200") fail(`the feed answered ${CODE}`)
+            const keys = up.loadKeys(require("./desktop/update-keys.json"))
+            const v = up.verifyEnvelope(require("fs").readFileSync("published.json", "utf8"), keys, { channel: "stable" })
+            if (v.error) fail(`the published manifest does not verify: ${v.error}`)
+            if (!up.isNewer(VERSION, v.manifest.version)) fail(`${VERSION} is not newer than the feed's ${v.manifest.version}`)
+            if (TAG && !up.isNewer(VERSION, TAG.replace(/^v/, ""))) fail(`${VERSION} is not newer than release ${TAG}`)
+            console.log(`${VERSION} replaces ${v.manifest.version}`)'
+
+      - name: Sign the update manifest
+        env:
+          JARVIS_UPDATE_SIGNING_KEY: ${{ secrets.JARVIS_UPDATE_SIGNING_KEY }}
+        run: >
+          node desktop/scripts/sign-release.mjs
+          --installer="release/JARVIS-Automotive-Setup-${VERSION}.exe"
+          --version="${VERSION}" --channel=stable --commit="${SHA}"
+          --key-id="${KEY_ID}" --keys=desktop/update-keys.json --out=release/latest.json
+
+      - name: Publish
+        # gh uploads the assets to a draft and publishes it only once both are
+        # there, so installed copies never see a manifest without its installer.
+        env:
+          GH_TOKEN: ${{ secrets.UPDATE_RELEASES_TOKEN }}
+        run: |
+          gh release create "v${VERSION}" \
+            --repo "${RELEASES_REPO}" \
+            --title "JARVIS Automotive ${VERSION}" \
+            --notes "Built from ${REPO}@${SHA}." \
+            --latest \
+            "release/JARVIS-Automotive-Setup-${VERSION}.exe" \
+            release/latest.json

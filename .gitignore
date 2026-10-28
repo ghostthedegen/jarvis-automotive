@@ -33,3 +33,15 @@ public/mediapipe/
 
 # Windows download metadata (WSL)
 *:Zone.Identifier
+
+# Copied out of node_modules by scripts/vendor.mjs — the on-device speech runtime.
+public/ort/
+
+# Desktop build output (electron-builder).
+release/
+
+# Per-machine desktop config, written by desktop:install-dev.
+desktop/jarvis-desktop.json
+
+# Written at package time by desktop/scripts/stamp-build.mjs.
+desktop/build-info.json

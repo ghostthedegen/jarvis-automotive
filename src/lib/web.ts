@@ -14,6 +14,8 @@
  * non-browser request with 403 from its bot protection.
  */
 
+import { desktop, type DesktopApi } from './desktop'
+
 export type SiteKey = 'google' | 'google_images' | 'ebay_uk'
 
 type Site = { label: string; home: string; search: string; param: string; extra?: Record<string, string> }
@@ -67,7 +69,18 @@ export function buildLink(raw: unknown): WebLink | null {
  * null even on success and blocking could not be told apart. The opener is
  * cut by hand instead, which is what noopener would have done.
  */
-export function openInNewTab(url: string, open: typeof window.open = window.open.bind(window)): boolean {
+export function openInNewTab(
+  url: string,
+  open: typeof window.open = window.open.bind(window),
+  shell: Pick<DesktopApi, 'openExternal'> | null = desktop(),
+): boolean {
+  // The desktop app has no tabs: the link goes to the default browser through
+  // the shell, which has no pop-up blocker to refuse it. The main process only
+  // opens http(s), and every link here is built by buildLink, so it is.
+  if (shell) {
+    void shell.openExternal(url)
+    return true
+  }
   try {
     const w = open(url, '_blank')
     if (!w) return false

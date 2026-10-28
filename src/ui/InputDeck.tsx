@@ -10,6 +10,7 @@ import { Icon } from './Shell'
 import { VisualStrip } from './Visuals'
 import { WebNotes } from './WebNotes'
 import { useScan } from '../scanStore'
+import { Updates } from './Updates'
 
 /**
  * The conversation: JARVIS's card, the prompt chips, the composer and the
@@ -117,6 +118,7 @@ function Tuning() {
           </span>
         </button>
       </div>
+      <Updates />
     </motion.div>
   )
 }

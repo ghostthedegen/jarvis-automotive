@@ -1,0 +1,61 @@
+/**
+ * The desktop shell, when there is one.
+ *
+ * In Chrome this is all null and every caller keeps its browser behaviour. In
+ * the Electron app (desktop/), the preload script exposes a deliberately small
+ * object on `window.jarvisDesktop` — no Node, no IPC handle, only these few
+ * functions, each of which the main process validates again on its side.
+ *
+ * Two things change in the desktop app and nowhere else:
+ *   - Links open in the user's default browser, through the shell, rather than
+ *     as a pop-up: there is no tab strip to open one in, and a refused
+ *     window.open would read as "blocked" when nothing was.
+ *   - Chrome's Web Speech recognition is not available (Electron ships without
+ *     Google's speech service), so voice input uses another engine. See
+ *     chooseInputEngine in voice.ts.
+ */
+
+export type DesktopApi = {
+  readonly isDesktop: true
+  readonly platform: string
+  readonly versions: { readonly app: string; readonly electron: string; readonly chrome: string }
+  /** The bridge the desktop app is supervising, e.g. http://127.0.0.1:8787. */
+  readonly bridgeUrl: string
+  /** Open an http(s) URL in the default browser. False when refused. */
+  openExternal: (url: string) => Promise<boolean>
+  /** Write a line to the desktop app's log file. */
+  log: (level: 'info' | 'warn' | 'error', message: string) => void
+  /** The installed app's updater (desktop/lib/updater.cjs). */
+  updates?: DesktopUpdates
+}
+
+export type UpdateStatus = 'idle' | 'checking' | 'current' | 'downloading' | 'ready' | 'error' | 'disabled' | 'installing'
+
+export type UpdateState = {
+  status: UpdateStatus
+  current: string
+  channel: string
+  commit?: string
+  available: { version: string; releasedAt: string; commit: string; size: number } | null
+  progress: { received: number; total: number } | null
+  error: string | null
+  checkedAt: string | null
+  /** What the page last reported as unsaved; a restart waits for this to empty. */
+  unsaved: string[]
+}
+
+export type DesktopUpdates = {
+  state: () => Promise<UpdateState | null>
+  check: () => Promise<UpdateState | null>
+  install: () => Promise<boolean>
+  setUnsaved: (list: string[]) => void
+  onState: (fn: (state: UpdateState) => void) => () => void
+}
+
+export function desktop(): DesktopApi | null {
+  if (typeof window === 'undefined') return null
+  const api = (window as unknown as { jarvisDesktop?: DesktopApi }).jarvisDesktop
+  return api?.isDesktop === true ? api : null
+}
+
+export const isDesktop = () => desktop() !== null

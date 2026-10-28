@@ -18,7 +18,10 @@ const tts = { now: '' }
 mock.module('./tts.ts', { namedExports: { speakingNow: () => tts.now } })
 mock.module('./capabilities.ts', { namedExports: { caps: () => ({ stt: false, tts: false }) } })
 mock.module('./vad.ts', { namedExports: { startVad: async () => null } })
-mock.module('../config.ts', { namedExports: { BRIDGE_HTTP_URL: 'http://localhost:0', WAKE_BARE_NAME: false } })
+mock.module('../config.ts', {
+  namedExports: { BRIDGE_HTTP_URL: 'http://localhost:0', WAKE_BARE_NAME: false, STT_ENGINE: 'auto' },
+})
+mock.module('./localStt.ts', { namedExports: { transcribeLocal: async () => '', warmLocalStt: () => {} } })
 
 type Result = { transcript: string }[] & { isFinal: boolean }
 

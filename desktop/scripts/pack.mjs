@@ -1,0 +1,67 @@
+/**
+ * Package the Windows app: release/win-unpacked, and with --installer the
+ * NSIS installer too.
+ *
+ *   npm run desktop:pack                 # local, no updater (no channel)
+ *   npm run desktop:installer
+ *   JARVIS_UPDATE_CHANNEL=stable JARVIS_RELEASE_VERSION=0.1.42 \
+ *     JARVIS_UPDATE_FEED=https://... node desktop/scripts/pack.mjs --installer   # what CI runs
+ *
+ * Stamps desktop/build-info.json first (stamp-build.mjs). The 'test' channel
+ * gets its own name, app id, install folder, shortcuts and profile, so the
+ * update test never touches an installed JARVIS or the mechanic's data.
+ *
+ * On Windows electron-builder does everything. In WSL the app is packaged here
+ * and the NSIS step runs on the Windows side (installer-win.mjs), handed the
+ * same overrides through release/builder-overrides.json.
+ */
+
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import process from 'node:process'
+import builder from 'electron-builder'
+import yaml from 'js-yaml'
+import { stamp } from './stamp-build.mjs'
+
+const installer = process.argv.includes('--installer')
+const pkg = JSON.parse(readFileSync('package.json', 'utf8'))
+const version = process.env.JARVIS_RELEASE_VERSION || pkg.version
+if (!/^\d{1,6}\.\d{1,6}\.\d{1,9}$/.test(version)) throw new Error(`not a release version: ${version}`)
+
+const info = stamp()
+const test = info.channel === 'test'
+
+const base = yaml.load(readFileSync('electron-builder.yml', 'utf8'))
+// The install folder is named after the executable, not the product
+// (electron-builder's getWindowsInstallationDirName), so the test build needs
+// its own executable name, or it would install over Programs\JARVIS.
+const overrides = {
+  extraMetadata: { version },
+  appId: info.appId,
+  productName: info.name,
+  win: { ...base.win, ...(test ? { executableName: 'JARVIS-Update-Test' } : {}) },
+  nsis: {
+    ...base.nsis,
+    ...(test
+      ? {
+          shortcutName: 'JARVIS Update Test',
+          uninstallDisplayName: 'JARVIS Update Test',
+          artifactName: 'JARVIS-Update-Test-Setup-${version}.${ext}',
+          createDesktopShortcut: false,
+        }
+      : {}),
+  },
+}
+const config = { ...base, ...overrides }
+
+const { build, Platform, Arch } = builder
+const target = installer && process.platform === 'win32' ? 'nsis' : 'dir'
+console.log(`packaging ${info.name} ${version} (${info.channel || 'no update channel'}), target ${target}`)
+const files = await build({ targets: Platform.WINDOWS.createTarget([target], Arch.x64), config, publish: 'never' })
+console.log(files.join('\n'))
+
+if (installer && process.platform !== 'win32') {
+  mkdirSync('release', { recursive: true })
+  writeFileSync('release/builder-overrides.json', JSON.stringify(overrides, null, 2))
+  execFileSync(process.execPath, ['desktop/scripts/installer-win.mjs'], { stdio: 'inherit' })
+}

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent as RPointerEvent, type KeyboardEvent as RKeyboardEvent } from 'react'
 import { useScan } from '../scanStore'
+import { useUnsaved } from '../unsaved'
 import { importFile, ImportError } from '../lib/scan/importer'
 import { analyse, pairs, rpmChannel, type Analysis, type Comparison } from '../lib/scan/analysis'
 import { pressureNote, type LiveView } from '../lib/scan/liveContext'
@@ -388,6 +389,7 @@ export function LiveData({ c, onAsk, up }: { c: ScanCase; onAsk: (q: string) => 
   const [attachMsg, setAttachMsg] = useState<{ ok: boolean; text: string } | null>(null)
   const [busy, setBusy] = useState(false)
   const [showTable, setShowTable] = useState(false)
+  useUnsaved('A recording being added', busy)
   const slots = useRef(new Map<string, number>())
 
   const rec = recs.find((r) => r.id === view?.recordingId) ?? recs[0]

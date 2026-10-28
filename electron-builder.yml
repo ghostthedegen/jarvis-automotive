@@ -1,0 +1,70 @@
+# Windows desktop build of JARVIS Automotive. See desktop/README.md.
+#
+#   npm run desktop:pack       -> release/win-unpacked/JARVIS.exe (no installer)
+#   npm run desktop:installer  -> release/JARVIS-Automotive-Setup-<version>.exe
+#
+# Both run from WSL. Packaging works on Linux; the NSIS step needs Windows (or
+# Wine), so desktop/scripts/installer-win.mjs runs that one step natively on
+# the Windows side. On a Windows machine with Node, plain
+# `npx electron-builder --win` does everything.
+#
+# The app contains the shell (desktop/) and the built interface (dist/) only.
+# No node_modules: the interface is bundled by Vite, and the shell uses nothing
+# but Electron and Node built-ins. The bridge is NOT inside this build — see
+# "What the installer does not contain yet" in desktop/README.md.
+appId: ai.jarvis.automotive
+productName: JARVIS
+copyright: JARVIS Automotive
+directories:
+  output: release
+  buildResources: desktop/build
+files:
+  - package.json
+  - desktop/main.cjs
+  - desktop/preload.cjs
+  - desktop/lib/*.cjs
+  - desktop/build-info.json
+  - desktop/build/icon.ico
+  - desktop/build/icon.png
+  - dist/**/*
+  - "!node_modules/**/*"
+asar: true
+# Publishing is CI's job (.github/workflows/release.yml), with a signed
+# manifest electron-builder does not produce. Never from a developer machine.
+publish: null
+# Electron fuses, flipped in the binary at package time. Off: running JARVIS.exe
+# as a plain Node interpreter (ELECTRON_RUN_AS_NODE), NODE_OPTIONS, the
+# --inspect debugger flags, and the legacy file:// privileges. On: encrypted
+# cookies, asar integrity checking, and loading app code only from the asar —
+# so the shipped exe runs this app and nothing else.
+electronFuses:
+  runAsNode: false
+  enableCookieEncryption: true
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  enableEmbeddedAsarIntegrityValidation: true
+  onlyLoadAppFromAsar: true
+  grantFileProtocolExtraPrivileges: false
+npmRebuild: false
+nodeGypRebuild: false
+electronLanguages: [en-GB, en-US]
+win:
+  target: [nsis]
+  icon: desktop/build/icon.ico
+  executableName: JARVIS
+  # rcedit needs Wine on Linux/WSL; desktop/scripts/after-pack.cjs sets the
+  # icon and version info with a pure-JS editor instead.
+  signAndEditExecutable: false
+afterPack: desktop/scripts/after-pack.cjs
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: always
+  createStartMenuShortcut: true
+  shortcutName: JARVIS Automotive
+  uninstallDisplayName: JARVIS Automotive
+  installerIcon: desktop/build/icon.ico
+  uninstallerIcon: desktop/build/icon.ico
+  artifactName: JARVIS-Automotive-Setup-${version}.${ext}
+  deleteAppDataOnUninstall: false

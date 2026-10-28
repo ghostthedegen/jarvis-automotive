@@ -74,8 +74,22 @@ export const BACKEND: 'bridge' | 'direct' = choice(
  * `wss://` maps to `https://` on its own, which is why this is a prefix swap
  * rather than a hardcoded scheme.
  */
-export const BRIDGE_WS_URL = str(import.meta.env.VITE_BRIDGE_URL) ?? 'ws://localhost:8787'
+export const BRIDGE_WS_URL =
+  desktopBridgeUrl() ?? str(import.meta.env.VITE_BRIDGE_URL) ?? 'ws://localhost:8787'
 export const BRIDGE_HTTP_URL = BRIDGE_WS_URL.replace(/^ws/, 'http')
+
+/**
+ * In the desktop app the shell decides where the bridge is (desktop config)
+ * and starts it there, so its address wins over the one baked in at build
+ * time. Read directly rather than through lib/desktop.ts, which would make
+ * this module import the rest of the app. Loopback only.
+ */
+function desktopBridgeUrl(): string | undefined {
+  if (typeof window === 'undefined') return undefined
+  const url = (window as unknown as { jarvisDesktop?: { bridgeUrl?: unknown } }).jarvisDesktop?.bridgeUrl
+  if (typeof url !== 'string' || !/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(url)) return undefined
+  return url.replace(/^http/, 'ws')
+}
 
 /**
  * Speech output engine.
@@ -140,6 +154,62 @@ export const KOKORO_VOICE = choice(
   import.meta.env.VITE_KOKORO_VOICE,
   ['bm_george', 'bm_fable', 'bm_lewis', 'bm_daniel'] as const,
   'bm_george',
+)
+
+/**
+ * Speech input engine. Default auto. See src/lib/inputEngine.ts.
+ *   auto    — ElevenLabs Scribe when the bridge has a key; otherwise Chrome's
+ *             own recognition in a browser, and on-device Whisper in the
+ *             desktop app (where Chrome's recognition does not exist).
+ *   scribe  — ElevenLabs Scribe (needs ELEVENLABS_API_KEY on the bridge).
+ *   browser — Chrome's SpeechRecognition. Chrome and Edge only.
+ *   local   — on-device Whisper. No key; downloads the model once.
+ */
+export const STT_ENGINE: 'auto' | 'scribe' | 'browser' | 'local' = choice(
+  'VITE_STT_ENGINE',
+  import.meta.env.VITE_STT_ENGINE,
+  ['auto', 'scribe', 'browser', 'local'] as const,
+  'auto',
+)
+
+/**
+ * Which on-device model, when the local engine runs, and on what.
+ *
+ * Measured in the desktop app (Electron 45, Windows 11, laptop iGPU) on four
+ * phrases synthesised by the Windows speech voices — two wake phrases, a
+ * fault-code question and a symptom — inference time per segment:
+ *
+ *   moonshine-base, wasm    0.37-2.0s  wake words 0.4-0.8s; heard "at idle"
+ *                                      as "a title", the rest exact. 64MB.
+ *   moonshine-base, webgpu  0.40-2.3s  same words; slower than wasm here.
+ *   whisper-tiny.en, wasm   2.1-3.8s   every phrase exact. 42MB.
+ *   whisper-tiny.en, webgpu 1.2-4.7s   every phrase exact.
+ *   whisper-base.en         (Node only) misheard "Ford Focus"; slower still.
+ *
+ * Whisper pads every segment to thirty seconds, so even "Hi Jarvis" costs
+ * seconds; Moonshine's cost follows the length of what was said, which is
+ * what makes a wake word or a spoken interruption feel immediate. That is
+ * why it is the default. Pick whisper-tiny.en for accuracy over pace.
+ * Real voices in a workshop will differ from synthetic speech; switch here,
+ * no code change.
+ */
+export const LOCAL_STT_MODEL = choice(
+  'VITE_LOCAL_STT_MODEL',
+  import.meta.env.VITE_LOCAL_STT_MODEL,
+  [
+    'onnx-community/moonshine-base-ONNX',
+    'onnx-community/whisper-tiny.en',
+    'onnx-community/whisper-base.en',
+  ] as const,
+  'onnx-community/moonshine-base-ONNX',
+)
+
+/** See LOCAL_STT_MODEL. 'auto' tries WebGPU and falls back to the CPU. */
+export const LOCAL_STT_DEVICE = choice(
+  'VITE_LOCAL_STT_DEVICE',
+  import.meta.env.VITE_LOCAL_STT_DEVICE,
+  ['wasm', 'webgpu', 'auto'] as const,
+  'wasm',
 )
 
 export const env = {
