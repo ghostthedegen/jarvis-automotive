@@ -601,8 +601,9 @@ export function LiveData({ c, onAsk, up }: { c: ScanCase; onAsk: (q: string) => 
                         <td className="sw-src">{rec.lines[i]}</td>
                         <td className="sw-num">{fmt(rec.t[i])}</td>
                         {chans.map((ch) => (
-                          <td key={ch.id} className="sw-num">
+                          <td key={ch.id} className="sw-num" title={ch.original?.[i] ? `Printed in the file as ${ch.original[i]}` : undefined}>
                             {ch.values[i] == null ? <span className="sw-missing">missing</span> : fmt(ch.values[i]!)}
+                            {ch.original?.[i] && <span className="sw-dim"> ({ch.original[i]})</span>}
                           </td>
                         ))}
                       </tr>

@@ -1,6 +1,7 @@
 import { fmt } from './numbers'
 import { extent } from './series'
 import type { Channel, Recording } from './types'
+import { TO_KPA } from './units'
 
 /**
  * What a live-data recording shows, worked out from its samples.
@@ -323,9 +324,6 @@ export function timing(rec: Recording): { interval: number; gaps: Gap[] } {
 }
 
 // ------------------------------------------------------------- comparisons
-
-/** kPa per unit. Physical constants, not vehicle data. */
-const TO_KPA: Record<string, number> = { kPa: 1, hPa: 0.1, mbar: 0.1, Pa: 0.001, bar: 100, psi: 6.894757, inHg: 3.386389, mmHg: 0.1333224 }
 
 const REQ = /\b(?:requested|request|req|specified|specification|spec|desired|target|commanded|command|cmd|set ?point|setpoint|nominal)\b/i
 const ACT = /\b(?:actual|act|measured|meas|real)\b/i

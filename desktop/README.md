@@ -26,6 +26,8 @@ work described at the end.
 npm run desktop:pack          # build the interface + release/win-unpacked/JARVIS.exe
 npm run desktop:install-dev   # copy it to %LOCALAPPDATA%\Programs\JARVIS-Dev,
                               # point it at this checkout's bridge, add shortcuts
+                              # (refuses a build that is not JARVIS, has an update
+                              # channel, or is older than the checked-out source)
 npm run desktop:selftest      # launch it on Windows, run the checks, print a report
 npm run desktop:installer     # pack + build release/JARVIS-Automotive-Setup-<v>.exe
 npm run desktop:dev           # Linux Electron under WSLg, for quick shell work

@@ -23,7 +23,8 @@ export const STABLE_IDENTITY = { name: 'JARVIS', appId: 'ai.jarvis.automotive' }
 
 const git = (...args) => execFileSync('git', args, { encoding: 'utf8' }).trim()
 
-export function stamp(env = process.env) {
+/** `extra`: what pack.mjs checked about the interface (source fingerprint, build time). */
+export function stamp(env = process.env, extra = {}) {
   const channel = env.JARVIS_UPDATE_CHANNEL || ''
   if (channel && channel !== 'stable' && channel !== 'test') throw new Error(`unknown channel ${channel}`)
   const commit = env.JARVIS_BUILD_COMMIT || git('rev-parse', 'HEAD')
@@ -48,7 +49,7 @@ export function stamp(env = process.env) {
   if (channel && !feed) throw new Error('JARVIS_UPDATE_FEED is required for a channel build')
 
   const identity = channel === 'test' ? TEST_IDENTITY : STABLE_IDENTITY
-  const info = { ...identity, channel, feed, commit, dirty, builtAt: new Date().toISOString(), keys }
+  const info = { ...identity, channel, feed, commit, dirty, builtAt: new Date().toISOString(), ...extra, keys }
   writeFileSync('desktop/build-info.json', JSON.stringify(info, null, 2) + '\n')
   return info
 }

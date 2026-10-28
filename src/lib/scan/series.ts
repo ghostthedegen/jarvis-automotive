@@ -1,5 +1,6 @@
 import { parseNumber } from './numbers'
 import type { Channel, Measurement, PressureRef, Quantity, Recording, Row } from './types'
+import { conversion, type Conversion } from './units'
 
 /**
  * Reading a live-data recording: a time column and the channels against it.
@@ -68,6 +69,27 @@ export function lookupUnit(raw: string): UnitDef | null {
 
 const REF_WORD = /^(?:abs(?:olute)?|gauge|gage|rel(?:ative)?)\.?$/i
 const refOf = (word: string): PressureRef => (/^abs/i.test(word) ? 'absolute' : 'gauge')
+
+/**
+ * A reading's own unit ("kPa", "bar abs", "(psig)") as a key: the unit, and
+ * for pressure the reference it states — "bar@absolute". Null when the words
+ * are not a unit.
+ */
+function unitKeyOf(text: string): string | null {
+  const words = text.replace(/[()[\]]/g, ' ').split(/[\s,;]+/).filter(Boolean)
+  const refs = words.filter((w) => REF_WORD.test(w))
+  const rest = words.filter((w) => !REF_WORD.test(w)).join(' ')
+  const def = rest ? lookupUnit(rest) : null
+  if (!def) return null
+  const ref = def.quantity !== 'pressure' ? undefined : (def.ref ?? (refs.length ? refOf(refs[0]) : undefined))
+  return ref ? `${def.unit}@${ref}` : def.unit
+}
+/** A unit the file gave that we do not know: kept, never converted. */
+const UNKNOWN = '?'
+const keyUnit = (k: string) => k.split('@')[0]
+const keyRef = (k: string) => k.split('@')[1] as PressureRef | undefined
+const showKey = (k: string) =>
+  k.startsWith(UNKNOWN) ? `"${k.slice(1)}"` : k.replace('@absolute', ' abs').replace('@gauge', ' gauge')
 
 /** What the name says it measures, when the unit did not. Only for grouping
  *  and pairing — it never supplies a unit. */
@@ -243,26 +265,33 @@ export function extent(xs: Iterable<number>): { min: number; max: number } {
 type Tally = { count: number; min: number; max: number; last: number; lastRaw: string; at: number }
 const tally = (): Tally => ({ count: 0, min: Infinity, max: -Infinity, last: 0, lastRaw: '', at: -1 })
 
-/** "850 rpm" in a cell: the number, and the unit after it when it is one. */
+/** "850 rpm", "1.2 bar abs" in a cell: the number, and the unit key after it when it is one. */
 function readCell(raw: string): { n: number | null; unit: string } {
   const s = raw.trim()
   const n = parseNumber(s)
   if (n != null) return { n, unit: '' }
-  const m = s.match(/^([-+]?\d[\d,]*(?:\.\d+)?)\s*([^\d\s].{0,11})$/)
+  const m = s.match(/^([-+]?\d[\d,]*(?:\.\d+)?)\s*([^\d\s].{0,15})$/)
   if (m) {
     const v = parseNumber(m[1])
-    const def = lookupUnit(m[2])
-    if (v != null && def) return { n: v, unit: def.unit }
+    const key = unitKeyOf(m[2])
+    if (v != null && key) return { n: v, unit: key }
   }
   return { n: null, unit: '' }
 }
+
+const plural = (n: number, one: string, many: string) => (n === 1 ? one : many)
+const fmtNum = (v: number) => String(Number(v.toPrecision(6)))
 
 type Col = Heading & {
   header: string
   col: number
   values: (number | null)[]
-  /** The unit printed in each kept cell ("850 rpm"), '' when the cell had none. */
+  /** The unit key of each kept cell ("rpm", "bar@absolute"), '' when the cell had none. */
   units: string[]
+  /** Each kept cell that gave a unit, as printed, by sample index. */
+  printed: Map<number, string>
+  /** See Channel.original. */
+  original: Record<number, string>
   invalid: number
   /** Every sample, kept or not, by the unit its cell printed. */
   tallies: Map<string, Tally>
@@ -314,7 +343,7 @@ export class SeriesBuilder {
     this.cols = cells
       .map((c, col) => ({ header: tidy(c), col }))
       .filter((c) => c.col !== timeCol && c.header)
-      .map((c) => ({ ...c, ...parseHeading(c.header), values: [], units: [], invalid: 0, tallies: new Map<string, Tally>() }))
+      .map((c) => ({ ...c, ...parseHeading(c.header), values: [], units: [], printed: new Map(), original: {}, invalid: 0, tallies: new Map<string, Tally>() }))
     this.scale = timeScale(cells[timeCol] ?? '')
     this.maxSamples = Math.max(1, Math.floor(MAX_CELLS / Math.max(1, this.cols.length + 1)))
   }
@@ -354,8 +383,10 @@ export class SeriesBuilder {
    * One row after the headings. 'sample' and 'units' are kept; 'skipped' is a
    * damaged row inside the table, listed in the issues; 'end' means the row is
    * not part of the table and belongs to whatever comes next.
+   * `units`, by cell, is each reading's own unit where the file gives one per
+   * reading (a long-format Unit column) rather than per column.
    */
-  add(row: Row, cells: string[]): 'sample' | 'units' | 'skipped' | 'end' {
+  add(row: Row, cells: string[], units?: string[]): 'sample' | 'units' | 'skipped' | 'end' {
     const timeRaw = (cells[this.timeCol] ?? '').trim()
     const stamp = parseStamp(timeRaw)
     const numeric = this.cols.filter((c) => readCell(cells[c.col] ?? '').n != null).length
@@ -412,7 +443,13 @@ export class SeriesBuilder {
     }
     for (const c of this.cols) {
       const raw = (cells[c.col] ?? '').trim()
-      const cell = raw ? readCell(raw) : { n: null, unit: '' }
+      const given = units?.[c.col]?.trim() ?? ''
+      let cell = raw ? readCell(raw) : { n: null, unit: '' }
+      let shown = raw
+      if (given && cell.n != null && !cell.unit) {
+        cell = { n: cell.n, unit: unitKeyOf(given) ?? UNKNOWN + given }
+        shown = `${raw} ${given}`
+      }
       if (raw && cell.n == null) c.invalid++
       if (cell.n != null) {
         const tl = c.tallies.get(cell.unit) ?? tally()
@@ -425,10 +462,102 @@ export class SeriesBuilder {
         c.tallies.set(cell.unit, tl)
       }
       if (!keep) continue
+      if (cell.unit && cell.n != null) c.printed.set(c.values.length, shown)
       c.values.push(cell.n)
       c.units.push(cell.unit)
     }
     return 'sample'
+  }
+
+  /**
+   * Readings that give their own unit ("1.2 bar" in a cell, or a long-format
+   * Unit column) are put on the channel's unit where that is an exact
+   * conversion, and otherwise left out and said so: never mixed in. The
+   * heading's unit rules; with none, the first unit the readings give.
+   *
+   * Pressure converts only between readings stating the same reference, or
+   * where neither states one. Absolute and gauge differ by the atmospheric
+   * pressure at the time, which no export gives, so a reading that says one
+   * against a channel that says the other — or says nothing — is left out.
+   * Every reading converted or left out keeps its printed form in `original`.
+   */
+  private reconcileUnits(c: Col, issues: string[]) {
+    const printed = [...c.tallies.keys()].filter(Boolean)
+    if (!printed.length) return
+    const headed = !!c.unit
+    // The reference the heading itself states, before any unit is taken from the readings.
+    const named = c.pressure && c.pressure.ref !== 'unstated' ? c.pressure.ref : 'unstated'
+    const refOfKey = (k: string): PressureRef => keyRef(k) ?? named
+    const known = printed.filter((k) => !k.startsWith(UNKNOWN))
+    if (!headed && known.length) {
+      const base = known[0]
+      const ref = keyRef(base)
+      const parsed = parseHeading(`${c.header} (${keyUnit(base)}${ref ? (ref === 'absolute' ? ' abs' : ' gauge') : ''})`)
+      c.unit = parsed.unit
+      c.quantity = parsed.quantity
+      if (parsed.pressure) c.pressure = parsed.pressure
+      else delete c.pressure
+    }
+    const baseRef: PressureRef = c.pressure?.ref ?? 'unstated'
+    const indices = (k: string) => c.units.flatMap((u, i) => (u === k && c.values[i] != null ? [i] : []))
+    // Counted over the whole file (the tally), not only the samples kept for
+    // the graph, so a note matches the summary even past the cap.
+    const many = (total: number, kept: number) =>
+      `${total} ${plural(total, 'reading', 'readings')}${kept < total ? ` (${kept} of them within the samples kept for the graph)` : ''}`
+    const leaveOut = (k: string, label: string, why: string) => {
+      const at = indices(k)
+      for (const i of at) {
+        c.original[i] = c.printed.get(i) ?? fmtNum(c.values[i]!)
+        c.values[i] = null
+      }
+      const total = c.tallies.get(k)?.count ?? at.length
+      c.tallies.delete(k)
+      if (total) {
+        issues.push(`${c.name}: ${many(total, at.length)} ${label} ${plural(total, 'was', 'were')} left off the graph and counted as missing — ${why}.`)
+      }
+    }
+
+    for (const k of printed) {
+      const from = keyUnit(k)
+      let conv: Conversion | null = null
+      let why = ''
+      if (k.startsWith(UNKNOWN)) why = `${showKey(k)} is not a unit JARVIS recognises, so it cannot be put on one scale with the rest`
+      else if (!c.unit) why = 'the channel has no unit to put it on'
+      else if (!(conv = conversion(from, c.unit))) why = `${from} does not convert to ${c.unit}`
+      else if (c.quantity === 'pressure' && refOfKey(k) !== baseRef) {
+        const a = refOfKey(k)
+        why =
+          a !== 'unstated' && baseRef !== 'unstated'
+            ? `absolute and gauge pressure differ by the atmospheric pressure, which the file does not give`
+            : `the file states ${a !== 'unstated' ? a : baseRef} pressure for ${a !== 'unstated' ? 'these' : 'the channel'} and no reference for ${a !== 'unstated' ? 'the channel' : 'these'}, so they may not be on the same scale`
+      }
+      if (why || !conv) {
+        leaveOut(k, `printed in ${showKey(k)}`, why)
+        continue
+      }
+      if (from === c.unit) continue // the channel's own unit, written out in the reading
+      const at = indices(k)
+      const t = c.tallies.get(k)!
+      for (const i of at) {
+        c.original[i] = c.printed.get(i) ?? `${fmtNum(c.values[i]!)} ${from}`
+        c.values[i] = conv.apply(c.values[i]!)
+      }
+      const last = conv.apply(t.last)
+      c.tallies.set(k, { ...t, min: conv.apply(t.min), max: conv.apply(t.max), last, lastRaw: fmtNum(last) })
+      issues.push(`${c.name}: ${many(t.count, at.length)} printed in ${showKey(k)} ${plural(t.count, 'was', 'were')} converted to ${c.unit} (${conv.rule}); the readings as printed are kept.`)
+    }
+
+    // Readings with no unit, in a channel whose heading gives none. Read as the
+    // others' unit only when every other reading gives the very same one —
+    // reference and unrecognised units included; otherwise their scale is unknown.
+    if (!headed && c.tallies.has('')) {
+      if (printed.length > 1) {
+        leaveOut('', 'with no unit', `the others give ${printed.map(showKey).join(' and ')}, so which unit these are in is unknown`)
+      } else if (known.length === 1) {
+        const n = c.tallies.get('')!.count
+        issues.push(`${c.name}: ${n} ${plural(n, 'reading gives', 'readings give')} no unit and ${plural(n, 'is', 'are')} read as ${showKey(known[0])}, the unit the other readings give.`)
+      }
+    }
   }
 
   get samples(): number {
@@ -456,29 +585,7 @@ export class SeriesBuilder {
     issues.push(...this.notes)
     for (const c of this.cols) {
       if (c.invalid) issues.push(`${c.name}: ${c.invalid} cell${c.invalid === 1 ? '' : 's'} held text that is not a number and ${c.invalid === 1 ? 'is' : 'are'} counted as missing.`)
-      // Units printed in the cells ("850 rpm"). The heading's unit rules; with
-      // none, one consistent cell unit is used. A cell in any other unit is not
-      // converted or guessed at: it is a missing sample, and said so.
-      const printed = [...c.tallies.keys()].filter(Boolean)
-      if (!c.unit && printed.length === 1) {
-        const parsed = parseHeading(`${c.header} (${printed[0]})`)
-        c.unit = parsed.unit
-        c.quantity = parsed.quantity
-        if (parsed.pressure) c.pressure = parsed.pressure
-      }
-      const foreign = printed.filter((u) => u !== c.unit)
-      if (foreign.length) {
-        const dropped = c.units.reduce((n, u, i) => (u && u !== c.unit && c.values[i] != null ? n + 1 : n), 0)
-        c.units.forEach((u, i) => {
-          if (u && u !== c.unit) c.values[i] = null
-        })
-        for (const u of foreign) c.tallies.delete(u)
-        issues.push(
-          c.unit
-            ? `${c.name}: ${dropped} cell${dropped === 1 ? '' : 's'} printed a unit (${foreign.join(', ')}) other than ${c.unit}; ${dropped === 1 ? 'it is' : 'they are'} not converted and ${dropped === 1 ? 'is' : 'are'} counted as missing.`
-            : `${c.name}: the cells give more than one unit (${foreign.join(', ')}) and the heading gives none, so the ${dropped} cell${dropped === 1 ? '' : 's'} with a unit ${dropped === 1 ? 'is' : 'are'} counted as missing.`,
-        )
-      }
+      this.reconcileUnits(c, issues)
     }
     const truncated = this.total > this.t.length ? { kept: this.t.length, total: this.total } : undefined
     if (truncated) {
@@ -499,6 +606,7 @@ export class SeriesBuilder {
         ...(c.pressure ? { pressure: c.pressure } : {}),
         values: c.values,
         invalid: c.invalid,
+        ...(Object.keys(c.original).length ? { original: c.original } : {}),
       }
     })
 
@@ -560,13 +668,19 @@ export function buildLong(file: string, header: Row, timeHeader: string, entries
   if (!entries.length) return null
   const dupes: number[] = []
   const names: string[] = []
-  const units = new Map<string, string>()
+  const units = new Map<string, Set<string>>()
   for (const e of entries) {
     if (!names.includes(e.name)) names.push(e.name)
-    if (e.unit && !units.has(e.name)) units.set(e.name, e.unit)
+    const set = units.get(e.name) ?? new Set<string>()
+    set.add(e.unit.trim())
+    units.set(e.name, set)
   }
+  // A parameter whose readings all give one unit has it in its heading, as
+  // printed. One whose readings disagree, or only some give one, has each
+  // reading's own unit passed on, for the builder to convert or leave out.
+  const mixed = new Set(names.filter((n) => units.get(n)!.size > 1))
   const times: string[] = []
-  const at = new Map<string, Map<string, string>>()
+  const at = new Map<string, Map<string, { value: string; unit: string }>>()
   const lineOf = new Map<string, number>()
   for (const e of entries) {
     if (!at.has(e.time)) {
@@ -577,13 +691,20 @@ export function buildLong(file: string, header: Row, timeHeader: string, entries
     // Two readings of one parameter at one timestamp: the first is kept, never overwritten.
     const vals = at.get(e.time)!
     if (vals.has(e.name)) dupes.push(e.line)
-    else vals.set(e.name, e.value)
+    else vals.set(e.name, { value: e.value, unit: e.unit })
   }
-  const headings = names.map((n) => (units.get(n) ? `${n} (${units.get(n)})` : n))
+  const headings = names.map((n) => {
+    const [unit] = units.get(n)!
+    return !mixed.has(n) && unit ? `${n} (${unit})` : n
+  })
   const b = new SeriesBuilder(file, { ...header, cells: [timeHeader, ...headings] }, [timeHeader, ...headings], 0)
   for (const t of times) {
     const vals = at.get(t)!
-    b.add({ line: lineOf.get(t)!, cells: [] }, [t, ...names.map((n) => vals.get(n) ?? '')])
+    b.add(
+      { line: lineOf.get(t)!, cells: [] },
+      [t, ...names.map((n) => vals.get(n)?.value ?? '')],
+      ['', ...names.map((n) => (mixed.has(n) ? (vals.get(n)?.unit ?? '') : ''))],
+    )
   }
   const res = b.finish(module)
   if (res) {

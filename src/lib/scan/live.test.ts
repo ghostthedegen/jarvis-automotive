@@ -438,11 +438,154 @@ test('review: channel names from headings are scrubbed in comparisons too', () =
   assert.doesNotMatch(scanContext(createCase(r, 'c')), /Jane Smith/)
 })
 
-test('review: a cell in a different unit from the heading is missing, not mixed in', () => {
+test('review: a cell in a different unit from the heading is converted, never mixed in as printed', () => {
   const rec = only(csv('Time (s),Boost (kPa)\n0,100 kPa\n1,1000 mbar\n'))
-  assert.deepEqual(rec.channels[0].values, [100, null])
+  assert.deepEqual(rec.channels[0].values, [100, 100])
   assert.equal(rec.channels[0].unit, 'kPa')
-  assert.match(rec.issues.join(' '), /printed a unit \(mbar\) other than kPa; it is not converted and is counted as missing/)
+  assert.deepEqual(rec.channels[0].original, { 1: '1000 mbar' })
+  assert.match(rec.issues.join(' '), /Boost: 1 reading printed in mbar was converted to kPa \(1 mbar = 0\.1 kPa\)/)
+})
+
+// ------------------------------------------------- units within a channel
+
+const long = (rows: string[]) => only(csv(`Time (s),Parameter,Value,Unit\n${rows.join('\n')}\n`))
+const near = (a: (number | null)[], b: (number | null)[]) =>
+  assert.deepEqual(a.map((v) => (v == null ? v : Number(v.toFixed(6)))), b)
+
+test('units: a long-format reading in another unit is converted, not shown as a false drop', () => {
+  const r = csv('Time (s),Parameter,Value,Unit\n0,Boost,100,kPa\n1,Boost,1,bar\n2,Boost,1.5,bar\n2,RPM,800,rpm\n')
+  const rec = only(r)
+  const boost = ch(rec, 'Boost')
+  assert.equal(boost.unit, 'kPa', 'the first unit the readings give')
+  near(boost.values, [100, 100, 150])
+  assert.deepEqual(boost.original, { 1: '1 bar', 2: '1.5 bar' }, 'readings as printed are kept')
+  assert.deepEqual(rec.t, [0, 1, 2], 'timestamps kept')
+  assert.deepEqual(rec.lines, [2, 3, 4])
+  assert.equal(ch(rec, 'RPM').original, undefined, 'a channel in one unit is untouched')
+  assert.match(rec.issues.join(' '), /Boost: 2 readings printed in bar were converted to kPa \(1 bar = 100 kPa\); the readings as printed are kept/)
+  const m = r.measurements.find((x) => x.name === 'Boost')!
+  assert.equal(m.unit, 'kPa')
+  assert.deepEqual(m.samples, { count: 3, min: 100, max: 150 }, 'the summary is in kPa too')
+  assert.equal(m.value, '150')
+  // The graph and analysis see one scale: no drop where the unit changed.
+  assert.equal(analyse(rec).channels.find((x) => x.name === 'Boost')!.moves.length, 0)
+})
+
+test('units: wide cells, temperature, speed and a heading that gives no unit', () => {
+  const rec = only(csv('Time (s),Coolant,Speed (km/h)\n0,86 °C,50\n1,190.4 °F,25 mph\n2,90 °C,80 km/h\n'))
+  const cool = ch(rec, 'Coolant')
+  assert.equal(cool.unit, '°C')
+  near(cool.values, [86, 88, 90])
+  assert.deepEqual(cool.original, { 1: '190.4 °F' })
+  near(ch(rec, 'Speed').values, [50, 40.2336, 80])
+  assert.match(rec.issues.join(' '), /°C = \(°F − 32\) × 5\/9/)
+})
+
+test('units: absolute and gauge pressure are never put on one scale', () => {
+  const rec = long(['0,MAP,180,kPa abs', '1,MAP,0.8,bar gauge', '2,MAP,1.9,bar abs', '3,MAP,12,psig'])
+  const map = ch(rec, 'MAP')
+  assert.equal(map.unit, 'kPa')
+  assert.equal(map.pressure?.ref, 'absolute')
+  near(map.values, [180, null, 190, null])
+  assert.deepEqual(map.original, { 1: '0.8 bar gauge', 2: '1.9 bar abs', 3: '12 psig' })
+  const issues = rec.issues.join(' ')
+  assert.match(issues, /MAP: 1 reading printed in bar gauge was left off the graph and counted as missing — absolute and gauge pressure differ by the atmospheric pressure/)
+  assert.match(issues, /MAP: 1 reading printed in psi gauge was left off/)
+  assert.match(issues, /1 reading printed in bar abs was converted to kPa/)
+})
+
+test('units: a stated reference against none is not assumed to match', () => {
+  const stated = long(['0,MAP,180,kPa abs', '1,MAP,1.1,bar'])
+  near(ch(stated, 'MAP').values, [180, null])
+  assert.match(stated.issues.join(' '), /states absolute pressure for the channel and no reference for these, so they may not be on the same scale/)
+  // A wide heading's reference covers the cells under it.
+  const headed = only(csv('Time (s),MAP (kPa abs)\n0,180\n1,1.1 bar\n2,17 psig\n'))
+  near(headed.channels[0].values, [180, 110, null])
+  assert.match(headed.issues.join(' '), /psi gauge was left off the graph and counted as missing — absolute and gauge/)
+  // Neither states one: a plain change of unit, as comparisons already treat it.
+  near(ch(long(['0,Boost,100,kPa', '1,Boost,1000,mbar']), 'Boost').values, [100, 100])
+})
+
+test('units: units that do not convert are left out with a warning, not graphed', () => {
+  const rec = long(['0,Mixture,1.00,lambda', '1,Mixture,14.7,AFR', '0,Fuel,12,mg/stroke', '1,Fuel,3,g/s', '0,Valve,40,%', '1,Valve,12,steps'])
+  near(ch(rec, 'Mixture').values, [1, null])
+  near(ch(rec, 'Fuel').values, [12, null])
+  near(ch(rec, 'Valve').values, [40, null])
+  assert.deepEqual(ch(rec, 'Valve').original, { 1: '12 steps' })
+  const issues = rec.issues.join(' ')
+  assert.match(issues, /Mixture: 1 reading printed in AFR was left off the graph and counted as missing — AFR does not convert to lambda/)
+  assert.match(issues, /Fuel: 1 reading printed in g\/s .*g\/s does not convert to mg\/stroke/)
+  assert.match(issues, /Valve: .*"steps" is not a unit JARVIS recognises/)
+})
+
+test('units: readings with no unit beside readings with one', () => {
+  // Only one unit given elsewhere: read as that, and said so.
+  const one = long(['0,Boost,100,kPa', '1,Boost,110,', '2,Boost,120,kPa'])
+  near(ch(one, 'Boost').values, [100, 110, 120])
+  assert.equal(ch(one, 'Boost').unit, 'kPa')
+  assert.match(one.issues.join(' '), /Boost: 1 reading gives no unit and is read as kPa, the unit the other readings give/)
+  // Two units given elsewhere: which one a bare number is in is unknown.
+  const two = long(['0,Boost,100,kPa', '1,Boost,1.1,', '2,Boost,1.2,bar'])
+  near(ch(two, 'Boost').values, [100, null, 120])
+  assert.deepEqual(ch(two, 'Boost').original, { 1: '1.1', 2: '1.2 bar' })
+  assert.match(two.issues.join(' '), /Boost: 1 reading with no unit was left off the graph and counted as missing — the others give kPa and bar/)
+  // No unit anywhere: kept as printed, as before.
+  const none = long(['0,Count,1,', '1,Count,2,'])
+  near(ch(none, 'Count').values, [1, 2])
+  assert.equal(ch(none, 'Count').unit, '')
+})
+
+test('units: a reading with no unit is never read as one of several printed units', () => {
+  // An unrecognised unit beside a known one: still two scales.
+  const unknown = long(['0,Boost,100,kPa', '1,Boost,12,steps', '2,Boost,1,'])
+  near(ch(unknown, 'Boost').values, [100, null, null])
+  assert.match(unknown.issues.join(' '), /Boost: 1 reading with no unit was left off the graph and counted as missing — the others give kPa and "steps"/)
+  // The same unit on two references: which reference is unknown.
+  const refs = long(['0,MAP,100,kPa abs', '1,MAP,20,kPa gauge', '2,MAP,101,'])
+  near(ch(refs, 'MAP').values, [100, null, null])
+  assert.match(refs.issues.join(' '), /the others give kPa abs and kPa gauge/)
+})
+
+test('units: a parameter always in one unrecognised unit keeps its readings, on its one scale', () => {
+  const rec = long(['0,Valve,10,steps', '1,Valve,12,steps'])
+  const valve = rec.channels[0]
+  near(valve.values, [10, 12])
+  assert.equal(valve.name, 'Valve (steps)', 'the unit stays visible in the name, as with a wide heading')
+  assert.equal(valve.unit, '')
+  assert.equal(valve.original, undefined)
+})
+
+test('units: readings converted or left out past the cap are counted over the whole file', () => {
+  const n = Math.floor(MAX_CELLS / 2) + 2
+  const rows = Array.from({ length: n }, (_, i) => `${i},${i < n - 2 ? '100 kPa' : i === n - 2 ? '1.5 bar' : '20 psig'}`).join('\n')
+  const r = csv(`Time (s),Boost\n${rows}\n`)
+  const rec = only(r)
+  assert.ok(rec.truncated && rec.t.length <= n - 2, 'both odd readings are past the cap')
+  const issues = rec.issues.join(' ')
+  assert.match(issues, /Boost: 1 reading \(0 of them within the samples kept for the graph\) printed in bar was converted to kPa/)
+  assert.match(issues, /Boost: 1 reading \(0 of them within the samples kept for the graph\) printed in psi gauge was left off the graph/)
+  const m = r.measurements.find((x) => x.name === 'Boost')!
+  assert.deepEqual(m.samples, { count: n - 1, min: 100, max: 150 }, 'the summary is in kPa and leaves out only the psig reading')
+})
+
+test('units: malformed readings and units do not break the import', () => {
+  const rec = long(['0,Boost,100,kPa', '1,Boost,abc,bar', '2,Boost,1.2.3,bar', '3,Boost,1.2,???', '4,Boost,,bar', '5,Boost,N/A,kPa', '6,Boost,1.3,bar'])
+  const boost = ch(rec, 'Boost')
+  near(boost.values, [100, null, null, null, null, null, 130])
+  assert.equal(boost.invalid, 3, 'abc, 1.2.3 and N/A held text that is not a number')
+  assert.deepEqual(rec.t, [0, 1, 2, 3, 4, 5, 6])
+  assert.match(rec.issues.join(' '), /"\?\?\?" is not a unit JARVIS recognises/)
+  // A wide cell with junk after the number is a missing sample, not a unit.
+  const wide = only(csv('Time (s),Boost (kPa)\n0,100\n1,100 zz\n'))
+  near(wide.channels[0].values, [100, null])
+  assert.equal(wide.channels[0].invalid, 1)
+})
+
+test('units: normal imports are unchanged — no conversions, no original readings', async () => {
+  for (const rec of [only(csv(read(SAMPLES, 'ford-focus-livedata-test.csv'))), only(csv(read(LIVE, 'live-long-clock.csv'))), only(csv(read(SAMPLES, 'xtool-ip919-sample-livedata.csv')))]) {
+    assert.ok(rec.channels.every((c) => c.original === undefined), rec.file)
+    assert.doesNotMatch(rec.issues.join(' '), /converted to|left off the graph/, rec.file)
+  }
 })
 
 test('review: absolute against an unstated reference is not compared', () => {

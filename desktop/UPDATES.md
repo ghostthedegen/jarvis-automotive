@@ -237,4 +237,15 @@ folder back.
   on Windows: install a baseline, then update failures and successes, data
   survival, bridge and Claude after updating, restart refused while unsaved.
   Uses a separate "JARVIS Update Test" identity and profile; never touches the
-  installed JARVIS. See the header of `desktop/scripts/update-test-win.mjs`.
+  installed JARVIS. It refuses to start if a test install already exists,
+  checks each build's identity and each installer's product name before
+  running it, installs only into `Programs\JARVIS-Update-Test`, uninstalls only
+  what it installed there, and checks that JARVIS, JARVIS (Dev) and
+  `%APPDATA%\JARVIS\Local Storage` are unchanged afterwards
+  (`desktop/scripts/test-guard.mjs`). It leaves its own build in
+  `release/win-unpacked`, which `desktop:install-dev` refuses: run
+  `npm run desktop:pack` before installing JARVIS (Dev). See the header of
+  `desktop/scripts/update-test-win.mjs`.
+* Packaging refuses a stale interface: `npm run build` records what `dist/` was
+  built from (`dist/build-manifest.json`: commit, source fingerprint, a hash of
+  every file), and `pack.mjs` checks it against the source as it is now.

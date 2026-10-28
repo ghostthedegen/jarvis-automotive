@@ -18,8 +18,23 @@
  *
  * Everything is "JARVIS Update Test": its own install folder, uninstall entry,
  * shortcuts and %APPDATA% profile. The installed JARVIS and its data are never
- * touched. The test app is uninstalled at the end; its profile is left for
- * inspection and its path printed. Results: release/update-test/<run>/report.json.
+ * touched, and the run proves it (test-guard.mjs):
+ *
+ *   - it refuses to start, and again just before installing, if a JARVIS
+ *     Update Test install or its folder already exists, or the app is running
+ *     — that is someone's, and this run will not remove it;
+ *   - each build must carry the test identity and channel, each installer the
+ *     test product name, before anything is installed;
+ *   - the installer is told its folder (/D=...\Programs\JARVIS-Update-Test);
+ *   - only an install this run made, in that folder, holding the test
+ *     executable, is ever uninstalled — never Programs\JARVIS or JARVIS-Dev;
+ *   - JARVIS, JARVIS (Dev) and %APPDATA%\JARVIS\Local Storage are listed
+ *     before and after, and must not have changed.
+ *
+ * The test app is uninstalled at the end; its profile is left for inspection
+ * and its path printed. Results: release/update-test/<run>/report.json.
+ * It leaves its own build in release/win-unpacked; desktop:install-dev refuses
+ * that build, so run `npm run desktop:pack` before installing JARVIS (Dev).
  */
 
 import { execFile as execFileCb, execFileSync, spawn } from 'node:child_process'
@@ -29,6 +44,8 @@ import http from 'node:http'
 import path from 'node:path'
 import process from 'node:process'
 import { promisify } from 'node:util'
+import asar from '@electron/asar'
+import { checkTestBuild, checkTestCleanup, checkTestInstallDir, checkTestInstaller, TEST_EXE } from './test-guard.mjs'
 
 const execFile = promisify(execFileCb)
 const PORT = 8799
@@ -50,6 +67,51 @@ const ps = (script) =>
 const toWsl = (win) => execFileSync('wslpath', ['-u', win], { encoding: 'utf8' }).trim()
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
+// -- Windows side --------------------------------------------------------------
+
+const tempWin = ps('[IO.Path]::GetTempPath()').replace(/\\$/, '')
+const workWin = `${tempWin}\\jarvis-update-test`
+mkdirSync(toWsl(workWin), { recursive: true })
+const local = ps('[Environment]::GetFolderPath("LocalApplicationData")')
+const installDir = `${local}\\Programs\\JARVIS-Update-Test`
+const exeWin = `${installDir}\\JARVIS-Update-Test.exe`
+const versionOf = () => ps(`if (Test-Path -LiteralPath '${exeWin}') { (Get-Item -LiteralPath '${exeWin}').VersionInfo.ProductVersion } else { '' }`)
+/** Where Windows says the test app is installed: the folder of its registered uninstaller. */
+const registeredDir = () =>
+  ps(`Get-ChildItem HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall | ForEach-Object { $p = Get-ItemProperty $_.PSPath; if ($p.DisplayName -eq 'JARVIS Update Test') { Split-Path ($p.UninstallString -replace '^"([^"]+)".*$', '$1') } }`)
+const installerRunning = () => ps(`@(Get-Process | Where-Object { $_.Path -like '*JARVIS-Update-Test-Setup*' }).Count`) !== '0'
+const appRunning = () => ps(`@(Get-Process JARVIS-Update-Test -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq '${exeWin}' }).Count`) !== '0'
+
+const appData = ps('[Environment]::GetFolderPath("ApplicationData")')
+const unsafeDir = checkTestInstallDir(installDir, local)
+if (unsafeDir) throw new Error(`refusing to run: ${unsafeDir}`)
+
+// An install, or any folder, already there is not this run's: the uninstaller
+// at the end removes its folder recursively, so the run must start from none.
+const dirExists = () => ps(`Test-Path -LiteralPath '${installDir}'`) === 'True'
+const existing = () =>
+  versionOf() || registeredDir() || appRunning() || dirExists()
+    ? `A "JARVIS Update Test" install, or the folder ${installDir}, already exists${registeredDir() ? ` (registered at ${registeredDir()})` : ''}, or the app is running. ` +
+      'This test will not touch it. Close it and uninstall or move it yourself, then run this again.'
+    : ''
+// Before building anything.
+if (existing()) {
+  console.error(existing())
+  process.exit(1)
+}
+
+/** Every file of the real installs and the real saved data: path, size, time. */
+const protectedState = () =>
+  createHash('sha256')
+    .update(
+      ps(`foreach ($r in @('${local}\\Programs\\JARVIS', '${local}\\Programs\\JARVIS-Dev', '${appData}\\JARVIS\\Local Storage')) {
+        if (Test-Path -LiteralPath $r) { Get-ChildItem -LiteralPath $r -Recurse -File -Force | Sort-Object FullName | ForEach-Object { "$($_.FullName)|$($_.Length)|$($_.LastWriteTimeUtc.Ticks)" } } else { "$r|absent" }
+      }`),
+    )
+    .digest('hex')
+const protectedBefore = protectedState()
+let owned = false
+
 // -- keys and builds ---------------------------------------------------------
 
 const keyId = `test-${Date.now()}`
@@ -67,9 +129,22 @@ for (const v of VERSIONS) {
     stdio: 'inherit',
     env: { ...process.env, JARVIS_UPDATE_CHANNEL: 'test', JARVIS_RELEASE_VERSION: v, JARVIS_UPDATE_FEED: FEED, JARVIS_UPDATE_TEST_KEYS: testKeys },
   })
+  let info = null
+  try {
+    info = JSON.parse(asar.extractFile('release/win-unpacked/resources/app.asar', 'desktop/build-info.json').toString())
+  } catch {
+    // checkTestBuild says what is wrong
+  }
+  const notTest = checkTestBuild(info)
+  if (notTest) throw new Error(`refusing to use build ${v}: ${notTest}`)
   const name = `JARVIS-Update-Test-Setup-${v}.exe`
   copyFileSync(path.join('release', name), path.join(run, name))
   installers[v] = path.join(run, name)
+}
+for (const [v, file] of Object.entries(installers)) {
+  const product = ps(`(Get-Item -LiteralPath '${execFileSync('wslpath', ['-w', file], { encoding: 'utf8' }).trim()}').VersionInfo.ProductName`)
+  const wrong = checkTestInstaller(product)
+  if (wrong) throw new Error(`refusing to run installer ${v}: ${wrong}`)
 }
 
 function envelope(file, version, key = privateKey, id = keyId) {
@@ -104,21 +179,6 @@ const server = http.createServer((req, res) => {
 })
 const serve = (on) =>
   on ? new Promise((r) => server.listen(PORT, '127.0.0.1', r)) : new Promise((r) => (server.listening ? server.close(r) : r()))
-
-// -- Windows side --------------------------------------------------------------
-
-const tempWin = ps('[IO.Path]::GetTempPath()').replace(/\\$/, '')
-const workWin = `${tempWin}\\jarvis-update-test`
-mkdirSync(toWsl(workWin), { recursive: true })
-const local = ps('[Environment]::GetFolderPath("LocalApplicationData")')
-const installDir = `${local}\\Programs\\JARVIS-Update-Test`
-const exeWin = `${installDir}\\JARVIS-Update-Test.exe`
-const versionOf = () => ps(`if (Test-Path -LiteralPath '${exeWin}') { (Get-Item -LiteralPath '${exeWin}').VersionInfo.ProductVersion } else { '' }`)
-/** Where Windows says the test app is installed: the folder of its registered uninstaller. */
-const registeredDir = () =>
-  ps(`Get-ChildItem HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall | ForEach-Object { $p = Get-ItemProperty $_.PSPath; if ($p.DisplayName -eq 'JARVIS Update Test') { Split-Path ($p.UninstallString -replace '^"([^"]+)".*$', '$1') } }`)
-const installerRunning = () => ps(`@(Get-Process | Where-Object { $_.Path -like '*JARVIS-Update-Test-Setup*' }).Count`) !== '0'
-const appRunning = () => ps(`@(Get-Process JARVIS-Update-Test -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq '${exeWin}' }).Count`) !== '0'
 
 async function waitFor(fn, seconds, what) {
   const until = Date.now() + seconds * 1000
@@ -157,9 +217,12 @@ if (!(await bridgeUp())) {
 
 try {
   // 1. baseline
-  if (versionOf() || registeredDir()) throw new Error('a JARVIS Update Test install already exists; uninstall it first')
   copyFileSync(installers['0.1.0'], toWsl(`${workWin}\\setup-0.1.0.exe`))
-  ps(`Start-Process -Wait -FilePath '${workWin}\\setup-0.1.0.exe' -ArgumentList '/S'`)
+  // Again, just before installing: the builds take minutes.
+  const appeared = existing()
+  if (appeared) throw new Error(appeared)
+  owned = true
+  ps(`Start-Process -Wait -FilePath '${workWin}\\setup-0.1.0.exe' -ArgumentList '/S','/D=${installDir}'`)
   // Never run anything if the test app landed anywhere but its own folder.
   if (registeredDir() !== installDir) throw new Error(`the test app installed to "${registeredDir()}", not ${installDir}; stopping`)
   record('baseline 0.1.0 installs silently, per user, no admin, in its own folder', versionOf() === '0.1.0', registeredDir())
@@ -218,15 +281,23 @@ try {
 } finally {
   await serve(false)
   if (bridge) bridge.stdin.end()
-  if (appRunning()) ps(`Get-Process JARVIS-Update-Test -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq '${exeWin}' } | Stop-Process`)
-  // Whatever folder Windows registered, uninstall from there: if the test app
-  // ever landed somewhere unexpected, this is what takes it back out.
+  if (owned && appRunning()) ps(`Get-Process JARVIS-Update-Test -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq '${exeWin}' } | Stop-Process`)
+  // Uninstall only what this run installed, from where it installed it. Anything
+  // else — landed elsewhere, a protected folder, no test executable — is left
+  // in place and reported, for a person to look at.
   const dir = registeredDir()
-  if (dir) ps(`Get-ChildItem -LiteralPath '${dir}' -Filter 'Uninstall *.exe' | ForEach-Object { Start-Process -Wait -FilePath $_.FullName -ArgumentList '/S','/currentuser' }`)
-  await waitFor(() => !versionOf() && !registeredDir(), 60, 'the uninstaller')
-  // NSIS leaves the emptied folder behind; non-recursive, so only if empty.
-  ps(`if (Test-Path -LiteralPath '${installDir}') { Remove-Item -LiteralPath '${installDir}' -ErrorAction SilentlyContinue }`)
-  record('the test app was uninstalled', !versionOf() && !registeredDir())
+  const hasTestExe = !!dir && !dir.includes('\n') && ps(`Test-Path -LiteralPath '${dir}\\${TEST_EXE}'`) === 'True'
+  const keep = checkTestCleanup({ owned, dir, installDir, hasTestExe, localAppData: local })
+  if (!keep) {
+    ps(`Get-ChildItem -LiteralPath '${dir}' -Filter 'Uninstall *.exe' | ForEach-Object { Start-Process -Wait -FilePath $_.FullName -ArgumentList '/S','/currentuser' }`)
+    await waitFor(() => !versionOf() && !registeredDir(), 60, 'the uninstaller')
+    // NSIS leaves the emptied folder behind; non-recursive, so only if empty.
+    ps(`if (Test-Path -LiteralPath '${installDir}') { Remove-Item -LiteralPath '${installDir}' -ErrorAction SilentlyContinue }`)
+    record('the test app was uninstalled', !versionOf() && !registeredDir())
+  } else if (owned && dir) {
+    record('the test app was uninstalled', false, `left in place, not uninstalled: ${keep}`)
+  }
+  record('JARVIS, JARVIS (Dev) and their saved data were not touched', protectedState() === protectedBefore, 'program folders and %APPDATA%\\JARVIS\\Local Storage, before and after (using JARVIS during the test also changes them)')
   const report = { commit, keyId, feed: FEED, installers: Object.keys(installers), results }
   writeFileSync(path.join(run, 'report.json'), JSON.stringify(report, null, 2))
   const failed = results.filter((r) => !r.ok).length

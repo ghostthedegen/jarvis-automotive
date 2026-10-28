@@ -7,7 +7,9 @@
  *   JARVIS_UPDATE_CHANNEL=stable JARVIS_RELEASE_VERSION=0.1.42 \
  *     JARVIS_UPDATE_FEED=https://... node desktop/scripts/pack.mjs --installer   # what CI runs
  *
- * Stamps desktop/build-info.json first (stamp-build.mjs). The 'test' channel
+ * Refuses a dist/ that is not exactly what `npm run build` made from the
+ * source as it is now (scripts/build-manifest.mjs): stale, incomplete or
+ * changed since. Then stamps desktop/build-info.json (stamp-build.mjs). The 'test' channel
  * gets its own name, app id, install folder, shortcuts and profile, so the
  * update test never touches an installed JARVIS or the mechanic's data.
  *
@@ -21,6 +23,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import process from 'node:process'
 import builder from 'electron-builder'
 import yaml from 'js-yaml'
+import { sourceState, verifyDist } from '../../scripts/build-manifest.mjs'
 import { stamp } from './stamp-build.mjs'
 
 const installer = process.argv.includes('--installer')
@@ -28,7 +31,9 @@ const pkg = JSON.parse(readFileSync('package.json', 'utf8'))
 const version = process.env.JARVIS_RELEASE_VERSION || pkg.version
 if (!/^\d{1,6}\.\d{1,6}\.\d{1,9}$/.test(version)) throw new Error(`not a release version: ${version}`)
 
-const info = stamp()
+const source = sourceState()
+const built = verifyDist('dist', source)
+const info = stamp(process.env, { source: source.fingerprint, interfaceBuiltAt: built.builtAt })
 const test = info.channel === 'test'
 
 const base = yaml.load(readFileSync('electron-builder.yml', 'utf8'))

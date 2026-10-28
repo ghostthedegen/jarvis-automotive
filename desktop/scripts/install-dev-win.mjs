@@ -12,6 +12,10 @@
  * terminal, no npm — but the brain still runs here in WSL on your Claude Code
  * login, which is what makes this the development build and not the product.
  *
+ * Refuses a release/win-unpacked that is not a local JARVIS build of the
+ * source as it is now (test-guard.mjs: checkDevBuild) — such as the update
+ * test's "JARVIS Update Test" build, which that test leaves there.
+ *
  * Options:
  *   --writes      let the bridge take real actions (JARVIS_ALLOW_WRITES=1)
  *   --no-shortcuts
@@ -21,11 +25,25 @@ import { cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import process from 'node:process'
 import path from 'node:path'
+import asar from '@electron/asar'
+import { sourceState } from '../../scripts/build-manifest.mjs'
+import { checkDevBuild } from './test-guard.mjs'
 
 const repo = process.cwd()
 const from = path.join(repo, 'release', 'win-unpacked')
 if (!existsSync(path.join(from, 'JARVIS.exe'))) {
   console.error('No build at release/win-unpacked. Run `npm run desktop:pack` first.')
+  process.exit(1)
+}
+let info = null
+try {
+  info = JSON.parse(asar.extractFile(path.join(from, 'resources', 'app.asar'), 'desktop/build-info.json').toString())
+} catch {
+  // checkDevBuild says what is wrong
+}
+const refused = checkDevBuild(info, sourceState(repo))
+if (refused) {
+  console.error(`Not installing: ${refused}.`)
   process.exit(1)
 }
 const distro = process.env.WSL_DISTRO_NAME

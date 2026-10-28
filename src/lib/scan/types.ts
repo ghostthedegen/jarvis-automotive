@@ -105,6 +105,12 @@ export type Channel = {
   values: (number | null)[]
   /** Cells that held text that is not a number ("---", "N/A"). Also null in values. */
   invalid: number
+  /**
+   * The reading as printed, by sample index, wherever it was printed in
+   * another unit than `unit`: converted into values, or left out (null) when
+   * it could not safely be. Absent when every reading was in `unit`.
+   */
+  original?: Record<number, string>
 }
 
 /** A live-data recording: a time column and the channels sampled against it. */

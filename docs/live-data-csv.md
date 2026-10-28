@@ -48,9 +48,23 @@ actual in hPa. Other unit mismatches are refused, with the reason given.
 
 Nothing is filled in. Every problem is listed in the case's extraction notes:
 
-- A unit printed in a cell (`850 rpm`) is used only when the heading gives
-  none. A cell in a different unit from the heading (`1000 mbar` under
-  `Boost (kPa)`) is not converted: it is counted as missing, and reported.
+- A unit printed with a reading — in the cell (`850 rpm`, `1.2 bar abs`,
+  `17 psig`) or in a long-format Unit column — belongs to that reading. The
+  channel's unit is the heading's, or with none the first unit the readings
+  give. A reading in another unit is **converted** when that is exact
+  (pressure, °F/°C, mph/km/h, mV/V, mA/A, kg/h/g/s, time), listed in the notes
+  with the rule used, and its printed form is kept (the Live Data table shows
+  it beside the converted number).
+- Pressure converts only between readings that state the same reference, or
+  where neither states one. Absolute against gauge, or a stated reference
+  against none, is **not** converted: absolute and gauge differ by the
+  atmospheric pressure, which no export gives. Those readings are left off the
+  graph, counted as missing and reported, never mixed in.
+- Units that do not convert (AFR and lambda, mg/stroke and g/s, ° and °CA) and
+  units we do not recognise are left out the same way. So are readings with no
+  unit in a channel whose other readings give two different units, since
+  which one they are in is unknown. When the others all give one unit, a
+  reading with none is read as that unit, and the notes say so.
 - An empty cell, or text such as `---` or `N/A`, is a **missing sample**. It is
   shown as a gap in the line, as a tick on the graph, and by row number.
 - A row whose time cannot be read, but whose cells are readings or no-value
