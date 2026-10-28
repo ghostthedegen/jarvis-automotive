@@ -1,0 +1,24 @@
+# SAMPLE DATA - not a real vehicle. Layout assumed until a real XTOOL IP919 Pro CSV export is tested.
+VIN,WBA0SAMPLE0000001
+Make,BMW
+Model,320d (F30)
+Year,2015
+Engine,N47D20C 2.0 Diesel
+Mileage,"98,452 mi"
+Test Time,2026-10-21 14:05
+Registration,AB15 CDE
+
+Code,Description,Status,System
+P0299,"Turbocharger/Supercharger ""A"" Underboost Condition",Current,DDE (Engine)
+
+Time (s),Engine speed (rpm),Boost pressure actual (hPa),Boost pressure specified (hPa),Accelerator pedal (%),Turbo actuator duty (%)
+0.0,815,1012,1015,0,38
+0.5,820,1013,1015,0,38
+1.0,1450,1180,1320,42,71
+1.5,2050,1305,1780,78,88
+2.0,2460,1398,2040,96,92
+2.5,2810,1422,2150,100,93
+3.0,3020,1431,2160,100,93
+3.5,3150,1428,2160,100,93
+4.0,2600,1350,1700,40,85
+4.5,1200,1080,1100,0,45

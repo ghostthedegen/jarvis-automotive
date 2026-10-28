@@ -1,26 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
-import { useStore, accentFor, type Phase } from '../store'
-import { Suggestions } from './Suggestions'
+import { useStore, accentFor } from '../store'
 import { BladeSweep, Blades } from './Blades'
 import { Effects } from './Effects'
 import { Pointer } from './Pointer'
 import { GestureGuide } from './GestureGuide'
-
-const statusText: Record<Phase, string> = {
-  offline: 'OFFLINE',
-  boot: 'INITIALISING',
-  dormant: 'STANDBY — SAY “HEY JARVIS”',
-  waking: 'ONLINE',
-  listening: 'LISTENING',
-  thinking: 'PROCESSING',
-  tooling: 'ACCESSING SYSTEMS',
-  speaking: 'RESPONDING',
-}
-
-function Corner({ at }: { at: 'tl' | 'tr' | 'bl' | 'br' }) {
-  return <div className={`corner corner-${at}`} />
-}
 
 /* ------------------------------------------------------------------ decode */
 
@@ -77,7 +61,7 @@ function scramble(s: string, seed: number) {
  * The rAF loop repaints on a 42ms gate rather than every frame, and stops dead
  * the moment the frontier catches up.
  */
-function DecodeText({ text }: { text: string }) {
+export function DecodeText({ text }: { text: string }) {
   const reduced = useReducedMotion()
   const settled = useRef(0)
   const raf = useRef(0)
@@ -146,16 +130,18 @@ function DecodeText({ text }: { text: string }) {
 
 /* --------------------------------------------------------------------- hud */
 
+/**
+ * The overlay layer: everything that floats above the automotive shell.
+ *
+ * The fixed furniture — wordmark, status, the conversation — moved into
+ * Shell.tsx and InputDeck.tsx when the layout became the workshop console.
+ * What stays here is what has to paint over all of it: blades, the tool
+ * readout, effects, the hand pointer.
+ */
 export function Hud() {
   const phase = useStore((s) => s.phase)
-  const caption = useStore((s) => s.caption)
-  const turns = useStore((s) => s.turns)
   const activeTool = useStore((s) => s.activeTool)
-  const connected = useStore((s) => s.connected)
   const error = useStore((s) => s.error)
-  const level = useStore((s) => s.level)
-  const voice = useStore((s) => s.voice)
-  const bootNote = useStore((s) => s.bootNote)
   const gestures = useStore((s) => s.gestures)
   const looking = useStore((s) => s.looking)
   const ui = useStore((s) => s.ui)
@@ -179,73 +165,17 @@ export function Hud() {
     <div className="hud" style={{ ['--accent' as string]: colour }}>
       {/* First in the tree on purpose. Everything after it is positioned with
           `z-index: auto`, so paint order is document order and the sweep stays
-          behind the transcript and the panels without a z-index war. */}
+          behind the panels without a z-index war. */}
       <BladeSweep />
-
-      <Corner at="tl" />
-      <Corner at="tr" />
-      <Corner at="bl" />
-      <Corner at="br" />
-
-      <header className="hud-top">
-        {ui.chrome.brand && (
-          <div className="brand">
-            <span className="brand-mark">J.A.R.V.I.S.</span>
-            <span className="brand-sub">Just A Rather Very Intelligent System</span>
-          </div>
-        )}
-
-        <div className="status">
-          <span className="dot" />
-          <span className="status-text">
-            {/* bootNote is the voice-model download readout. It is only ever
-                the right thing to show during boot — as a general fallback a
-                note that never got cleared (a stuck 'voice 97%') sits over
-                LISTENING and PROCESSING for the rest of the session. */}
-            {phase === 'boot' && bootNote ? bootNote : statusText[phase]}
-          </span>
-        </div>
-      </header>
-
-      {/* Left rail: which integrations are live */}
-      {ui.chrome.systems && (
-        <aside className="rail rail-left">
-          <div className="rail-title">SYSTEMS</div>
-          {connected.length === 0 && <div className="rail-item dim">none linked</div>}
-          {connected.map((c) => (
-            <div key={c} className="rail-item">
-              <span className="tick" />
-              {c}
-            </div>
-          ))}
-          <div className="rail-item">
-            <span className="tick" />
-            Web
-          </div>
-        </aside>
-      )}
-
-      {/* Right rail: live telemetry, mostly for flavour */}
-      <aside className="rail rail-right">
-        <div className="rail-title">SIGNAL</div>
-        <div className="meter">
-          <div className="meter-fill" style={{ height: `${level * 100}%` }} />
-        </div>
-        <div className="rail-item mono">{(level * 100).toFixed(0).padStart(3, '0')}%</div>
-      </aside>
 
       <AnimatePresence>
         {activeTool && ui.chrome.toolBadge && (
           <motion.div
             className="tool-badge"
-            // Anchored to the TOP of the frame, not the middle. The old home was
-            // viewport-centre plus a fixed drop, which on a tall or square
-            // window landed the headline straight on top of the bottom
-            // transcript — two elements pinned to different edges of the screen
-            // were always going to meet somewhere. Up here it sits in its own
-            // band with the rest of the status chrome and can never collide with
-            // the log. Framer owns `transform` on an animated element, so the
-            // centring (x: -50%) lives in these props, not the stylesheet.
+            // Sits just under the reactor, over the gap between it and the
+            // conversation card. Framer owns `transform` on an animated
+            // element, so the centring (x: -50%) lives in these props, not the
+            // stylesheet.
             initial={{ opacity: 0, x: '-50%', y: -8, filter: 'blur(6px)' }}
             animate={{ opacity: 1, x: '-50%', y: 0, filter: 'blur(0px)' }}
             exit={{ opacity: 0, x: '-50%', y: -8, filter: 'blur(6px)' }}
@@ -260,45 +190,6 @@ export function Hud() {
         )}
       </AnimatePresence>
 
-      {/* Conversation log — last few turns, fading upward */}
-      {ui.chrome.transcript && (
-        <div className="log">
-          <AnimatePresence initial={false}>
-            {turns.slice(-4).map((t) => (
-              <motion.div
-                key={t.id}
-                className={`log-line log-${t.role}`}
-                initial={{ opacity: 0, y: 14 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0 }}
-                transition={{ type: 'spring', stiffness: 320, damping: 32 }}
-              >
-                <span className="log-who">{t.role === 'user' ? 'YOU' : 'JARVIS'}</span>
-                {/* Only his half decodes. What the user said was never
-                    transmitted from anywhere — dressing it up as machine
-                    output would be a lie about where the words came from. */}
-                <span className="log-text">
-                  {t.role === 'jarvis' ? <DecodeText text={t.text} /> : t.text}
-                </span>
-              </motion.div>
-            ))}
-          </AnimatePresence>
-        </div>
-      )}
-
-      <AnimatePresence>
-        {caption && (
-          <motion.div
-            className="caption"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-          >
-            {caption}
-          </motion.div>
-        )}
-      </AnimatePresence>
-
       {/* The one surface. Panels used to sit alongside this as a second place
           for things to appear, which meant two places to look and a decision
           the model had to make on grounds it could not know. Everything renders
@@ -306,21 +197,7 @@ export function Hud() {
           system it documents stays findable. */}
       <Blades />
 
-      {ui.chrome.suggestions && <Suggestions />}
-
       {error && <div className="error">{error}</div>}
-
-      <footer className="hud-bottom">
-        <span className="hint">
-          say <b>“hey jarvis”</b> · <kbd>Space</kbd> to talk · <kbd>G</kbd> hands
-          {voice && (
-            <>
-              {' · '}
-              <kbd>V</kbd> voice: {voice.replace(/\(.*?\)/g, '').trim()}
-            </>
-          )}
-        </span>
-      </footer>
 
       {/* Last, so a flash or a tear reads as being on the glass rather than
           underneath the chrome. It is pointer-events: none and unmounts the

@@ -1,0 +1,3 @@
+# TEST CASE C - SAMPLE DATA, not a real vehicle. Minimal: one code, no description, no vehicle details, no readings.
+Code,Description,Status
+U0100,,

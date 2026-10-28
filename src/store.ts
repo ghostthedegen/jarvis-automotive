@@ -1,4 +1,7 @@
 import { create } from 'zustand'
+import { normaliseSettings, type EndpointSettings } from './lib/turn'
+import { ANSWER_DETAILS, DEFAULT_DETAIL, type AnswerDetail } from './lib/answer'
+import type { VisualSet } from './lib/visuals/types'
 
 export type Phase =
   | 'offline'   // waiting for the click that unlocks audio
@@ -51,6 +54,15 @@ export type Blade = {
   size: 'compact' | 'tall' | 'wide' | 'full'
   hold: 'turn' | 'sticky'
 }
+
+/**
+ * Something about the web worth keeping beside an answer: a site JARVIS opened
+ * (or tried to — the link stays clickable either way), or a service that
+ * refused him, named so a missing result is never a mystery.
+ */
+export type WebNote =
+  | { kind: 'link'; label: string; url: string; opened: boolean }
+  | { kind: 'denied'; service: string; status: number | null; reason: string }
 
 export type Turn = {
   id: string
@@ -210,8 +222,151 @@ function defined<T extends object>(patch: T | undefined): Partial<T> {
  */
 const MAX_ORBITS = 8
 
+/**
+ * Voice settings survive a reload: they describe how this person talks, and
+ * re-tuning the pause every session would be its own reliability problem.
+ * Storage can be unavailable (private windows, blocked site data), so every
+ * access is guarded and the defaults always work.
+ */
+const VOICE_SETTINGS_KEY = 'jarvis.voiceSettings'
+
+function loadVoiceSettings(): EndpointSettings {
+  try {
+    const raw = globalThis.localStorage?.getItem(VOICE_SETTINGS_KEY)
+    return normaliseSettings(raw ? JSON.parse(raw) : null)
+  } catch {
+    return normaliseSettings(null)
+  }
+}
+
+function saveVoiceSettings(s: EndpointSettings) {
+  try {
+    globalThis.localStorage?.setItem(VOICE_SETTINGS_KEY, JSON.stringify(s))
+  } catch {
+    /* not persisted; the setting still applies for this session */
+  }
+}
+
+/**
+ * How long the mic stays open for a follow-up after an answer, before he drops
+ * back to standby. Persisted for the same reason the voice settings are.
+ */
+export const FOLLOW_UP_CHOICES = [10000, 20000, 30000, 60000] as const
+const FOLLOW_UP_KEY = 'jarvis.followUpMs'
+
+function loadFollowUp(): number {
+  try {
+    const n = Number(globalThis.localStorage?.getItem(FOLLOW_UP_KEY))
+    return (FOLLOW_UP_CHOICES as readonly number[]).includes(n) ? n : FOLLOW_UP_CHOICES[0]
+  } catch {
+    return FOLLOW_UP_CHOICES[0]
+  }
+}
+
+/**
+ * How much reasoning a question gets. The profiles themselves live on the
+ * bridge (bridge/profiles.mjs); this is only the user's choice between them.
+ *   auto — Deep Diagnostics for fault codes, symptoms and their follow-ups,
+ *          Fast for everything else. The default.
+ *   fast — every question at low effort.
+ *   deep — every question at the full configured effort, as before.
+ */
+export type ResponseMode = 'auto' | 'fast' | 'deep'
+export const RESPONSE_MODES: readonly { value: ResponseMode; label: string }[] = [
+  { value: 'auto', label: 'Auto' },
+  { value: 'fast', label: 'Fast' },
+  { value: 'deep', label: 'Deep Diagnostics' },
+]
+const RESPONSE_MODE_KEY = 'jarvis.responseMode'
+
+function loadResponseMode(): ResponseMode {
+  try {
+    const v = globalThis.localStorage?.getItem(RESPONSE_MODE_KEY)
+    return RESPONSE_MODES.some((m) => m.value === v) ? (v as ResponseMode) : 'auto'
+  } catch {
+    return 'auto'
+  }
+}
+
+/**
+ * How much a diagnostic answer says — Quick, Professional or Deep Analysis.
+ * Separate from the reasoning mode: that decides how hard the model thinks,
+ * this decides how much of it is written down. Persisted like the rest.
+ */
+const ANSWER_DETAIL_KEY = 'jarvis.answerDetail'
+
+function loadAnswerDetail(): AnswerDetail {
+  try {
+    const v = globalThis.localStorage?.getItem(ANSWER_DETAIL_KEY)
+    return ANSWER_DETAILS.some((d) => d.value === v) ? (v as AnswerDetail) : DEFAULT_DETAIL
+  } catch {
+    return DEFAULT_DETAIL
+  }
+}
+
+/**
+ * Voice Response. Off, every answer is still shown in full and the microphone
+ * still works; nothing is spoken and nothing is queued to be. On by default,
+ * because that is how the assistant has always behaved.
+ */
+const VOICE_RESPONSE_KEY = 'jarvis.voiceResponse'
+
+function loadVoiceResponse(): boolean {
+  try {
+    return globalThis.localStorage?.getItem(VOICE_RESPONSE_KEY) !== 'off'
+  } catch {
+    return true
+  }
+}
+
+/**
+ * Voice Mode, the master switch. Off: no microphone, no wake word, no speech
+ * recognition, nothing spoken — typed chat only. Voice Response keeps its own
+ * setting underneath it. On by default, as the assistant always was.
+ */
+const VOICE_MODE_KEY = 'jarvis.voiceMode'
+
+function loadVoiceMode(): boolean {
+  try {
+    return globalThis.localStorage?.getItem(VOICE_MODE_KEY) !== 'off'
+  } catch {
+    return true
+  }
+}
+
+/**
+ * Whether the brain can be reached. The status panels report this rather than
+ * a hardcoded "Online": a workshop that sees ONLINE while the bridge is down
+ * will blame the car, not the software.
+ */
+export type Link = 'connecting' | 'online' | 'offline'
+
 type State = {
   phase: Phase
+  link: Link
+  setLink: (l: Link) => void
+  followUpMs: number
+  setFollowUpMs: (ms: number) => void
+  responseMode: ResponseMode
+  setResponseMode: (mode: ResponseMode) => void
+  answerDetail: AnswerDetail
+  setAnswerDetail: (detail: AnswerDetail) => void
+  voiceResponse: boolean
+  setVoiceResponse: (on: boolean) => void
+  voiceMode: boolean
+  setVoiceMode: (on: boolean) => void
+  /**
+   * Text waiting in the composer. In the store rather than local to it so the
+   * quick tools and prompt chips, which live elsewhere on screen, can start a
+   * question for the user to finish. `draftAt` moves on every external set so
+   * the composer knows to take focus.
+   */
+  draft: string
+  draftAt: number
+  setDraft: (text: string, focus?: boolean) => void
+  /** The voice timing popover, opened from the top bar or the composer. */
+  tuning: boolean
+  setTuning: (open: boolean) => void
   /** 0..1 mic loudness, drives the reactor pulse. */
   level: number
   /** What JARVIS is currently reading aloud or has just said. */
@@ -240,6 +395,23 @@ type State = {
   expandedBlade: string | null
   /** JARVIS's control over his own appearance. UI_DEFAULTS == the stock look. */
   ui: UiState
+  /** How the voice loop decides you have finished: silence windows, and
+   *  hands-free versus push-to-talk. */
+  voiceSettings: EndpointSettings
+  /**
+   * Pictures beside answers, keyed by the id of the JARVIS turn they belong
+   * to. Keyed rather than "the current set" so scrolling back up the
+   * conversation shows each answer with its own pictures — the turbo beside
+   * the turbo answer, the EGR valve beside the EGR one.
+   */
+  visuals: Record<string, VisualSet>
+  setVisuals: (turnId: string, set: VisualSet) => void
+  /** Links and refusals beside answers, keyed the same way as the pictures. */
+  web: Record<string, WebNote[]>
+  addWebNote: (turnId: string, note: WebNote) => void
+  /** The picture open full size, or null. */
+  lightbox: { turnId: string; index: number } | null
+  setLightbox: (open: { turnId: string; index: number } | null) => void
 
   setVoice: (v: string) => void
   setGestures: (on: boolean) => void
@@ -259,7 +431,11 @@ type State = {
   setError: (e: string | null) => void
   setConnected: (c: string[]) => void
   pushTurn: (t: Turn) => void
+  /** Push an empty JARVIS turn with this id unless it is already there. */
+  ensureTurn: (id: string) => void
   appendToLastTurn: (text: string) => void
+  /** Append to a particular answer, wherever it now sits in the transcript. */
+  appendToTurn: (id: string, text: string) => void
 
   applyUi: (patch: UiPatch) => void
   addOrbit: (o: OrbitObject) => void
@@ -268,10 +444,64 @@ type State = {
   fireEffect: (kind: UiEffect['kind']) => void
   resetUi: () => void
   clearScreen: (what: 'all' | 'panels' | 'transcript') => void
+  setVoiceSettings: (patch: Partial<EndpointSettings> | null) => void
 }
 
 export const useStore = create<State>((set) => ({
   phase: 'offline',
+  link: 'connecting',
+  setLink: (link) => set({ link }),
+  responseMode: loadResponseMode(),
+  setResponseMode: (responseMode) => {
+    try {
+      globalThis.localStorage?.setItem(RESPONSE_MODE_KEY, responseMode)
+    } catch {
+      /* not persisted; still applies for this session */
+    }
+    set({ responseMode })
+  },
+  answerDetail: loadAnswerDetail(),
+  setAnswerDetail: (answerDetail) => {
+    try {
+      globalThis.localStorage?.setItem(ANSWER_DETAIL_KEY, answerDetail)
+    } catch {
+      /* not persisted; still applies for this session */
+    }
+    set({ answerDetail })
+  },
+  voiceResponse: loadVoiceResponse(),
+  setVoiceResponse: (voiceResponse) => {
+    try {
+      globalThis.localStorage?.setItem(VOICE_RESPONSE_KEY, voiceResponse ? 'on' : 'off')
+    } catch {
+      /* not persisted; still applies for this session */
+    }
+    set({ voiceResponse })
+  },
+  voiceMode: loadVoiceMode(),
+  setVoiceMode: (voiceMode) => {
+    try {
+      globalThis.localStorage?.setItem(VOICE_MODE_KEY, voiceMode ? 'on' : 'off')
+    } catch {
+      /* not persisted; still applies for this session */
+    }
+    set({ voiceMode })
+  },
+  followUpMs: loadFollowUp(),
+  setFollowUpMs: (followUpMs) => {
+    try {
+      globalThis.localStorage?.setItem(FOLLOW_UP_KEY, String(followUpMs))
+    } catch {
+      /* not persisted; still applies for this session */
+    }
+    set({ followUpMs })
+  },
+  draft: '',
+  draftAt: 0,
+  setDraft: (draft, focus = false) =>
+    set((s) => ({ draft, draftAt: focus ? Date.now() : s.draftAt })),
+  tuning: false,
+  setTuning: (tuning) => set({ tuning }),
   level: 0,
   caption: '',
   turns: [],
@@ -287,6 +517,27 @@ export const useStore = create<State>((set) => ({
   expandedBlade: null,
   bootNote: '',
   ui: defaultUi(),
+  voiceSettings: loadVoiceSettings(),
+  visuals: {},
+  // The last twenty answers' pictures are plenty; the transcript keeps forty
+  // turns, half of them the user's.
+  setVisuals: (turnId, visualSet) =>
+    set((s) => {
+      const next = { ...s.visuals, [turnId]: visualSet }
+      const keys = Object.keys(next)
+      for (const k of keys.slice(0, Math.max(0, keys.length - 20))) delete next[k]
+      return { visuals: next }
+    }),
+  web: {},
+  addWebNote: (turnId, note) =>
+    set((s) => {
+      const next = { ...s.web, [turnId]: [...(s.web[turnId] ?? []), note].slice(-6) }
+      const keys = Object.keys(next)
+      for (const k of keys.slice(0, Math.max(0, keys.length - 20))) delete next[k]
+      return { web: next }
+    }),
+  lightbox: null,
+  setLightbox: (lightbox) => set({ lightbox }),
 
   setVoice: (voice) => set({ voice }),
   setGestures: (gestures) => set({ gestures }),
@@ -353,12 +604,27 @@ export const useStore = create<State>((set) => ({
   setError: (error) => set({ error }),
   setConnected: (connected) => set({ connected }),
   pushTurn: (turn) => set((s) => ({ turns: [...s.turns.slice(-40), turn] })),
+  ensureTurn: (id) =>
+    set((s) =>
+      s.turns.some((t) => t.id === id)
+        ? {}
+        : { turns: [...s.turns.slice(-40), { id, role: 'jarvis', text: '' }] },
+    ),
   appendToLastTurn: (text) =>
     set((s) => {
       const turns = [...s.turns]
       const last = turns[turns.length - 1]
       if (!last || last.role !== 'jarvis') return {}
       turns[turns.length - 1] = { ...last, text: last.text + text }
+      return { turns }
+    }),
+
+  appendToTurn: (id, text) =>
+    set((s) => {
+      const i = s.turns.findIndex((t) => t.id === id)
+      if (i === -1) return {}
+      const turns = [...s.turns]
+      turns[i] = { ...turns[i], text: turns[i].text + text }
       return { turns }
     }),
 
@@ -408,23 +674,37 @@ export const useStore = create<State>((set) => ({
       // screen, and leaving a full-height article standing while the cards
       // around it vanish is the interface arguing with the instruction.
       const blades = what === 'transcript' ? s.blades : []
-      const cleared = { panels, turns, blades, focusedBlade: null, expandedBlade: null }
+      // Pictures belong to the answers they sit beside, so they go with them.
+      const visuals = what === 'panels' ? s.visuals : {}
+      const web = what === 'panels' ? s.web : {}
+      const lightbox = what === 'panels' ? s.lightbox : null
+      const cleared = { panels, turns, blades, visuals, web, lightbox, focusedBlade: null, expandedBlade: null }
       return what === 'all'
         ? { ...cleared, caption: '', activeTool: null }
         : cleared
     }),
+  // null restores the defaults.
+  setVoiceSettings: (patch) =>
+    set((s) => {
+      const voiceSettings = normaliseSettings(patch ? { ...s.voiceSettings, ...patch } : null)
+      saveVoiceSettings(voiceSettings)
+      return { voiceSettings }
+    }),
 }))
 
 /** Colour identity per phase — shared by the 3D scene and the 2D HUD. */
+// Cyan-blue for the automotive build. Thinking and tooling keep their amber and
+// violet: the colour change is how a mechanic across the bay can tell he is
+// working without reading anything.
 export const phaseColor: Record<Phase, string> = {
-  offline: '#0d4a4a',
-  boot: '#17b3b3',
-  dormant: '#12908f',
-  waking: '#5cf2ef',
-  listening: '#19d8d2',
+  offline: '#0b3556',
+  boot: '#1e9bff',
+  dormant: '#2b9fff',
+  waking: '#7fd8ff',
+  listening: '#3cc6ff',
   thinking: '#f0a93c',
   tooling: '#a97bff',
-  speaking: '#3ef2a8',
+  speaking: '#46e6e0',
 }
 
 /**

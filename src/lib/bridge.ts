@@ -1,4 +1,6 @@
 import type { AskHandlers } from './anthropic'
+import type { BridgeTiming } from './timing'
+import type { ResponseMode } from '../store'
 import type { Blade, Panel } from '../store'
 import { BRIDGE_WS_URL } from '../config'
 
@@ -34,7 +36,15 @@ type Frame = {
   mode?: string
   seconds?: number
   when?: string
+  request?: unknown
+  turn?: string | null
   servers?: Array<string | { name?: string }>
+  service?: string
+  host?: string | null
+  status?: number | null
+  detail?: string
+  tool?: string
+  timing?: BridgeTiming
 }
 
 /** Every question gets an id so its answer can be told from anyone else's. */
@@ -82,6 +92,40 @@ let onCapture: ((req: CaptureRequest) => Promise<CaptureResult>) | null = null
 export function watchCapture(fn: (req: CaptureRequest) => Promise<CaptureResult>) {
   onCapture = fn
 }
+
+/**
+ * Pictures beside an automotive answer (the bridge's `show_visuals`). Like the
+ * camera this is a question with an answer: the request is resolved against
+ * the image registry here and a plain account of what was shown goes back, so
+ * the spoken answer can match the screen. The request is untrusted model
+ * output — the handler parses it before using any of it.
+ */
+export type VisualsResult = { summary?: string; error?: string }
+let onVisuals: ((request: unknown) => Promise<VisualsResult>) | null = null
+export function watchVisuals(fn: (request: unknown) => Promise<VisualsResult>) {
+  onVisuals = fn
+}
+
+/**
+ * Opening a site (the bridge's `open_website`). A question with an answer, like
+ * the pictures: the link is built and opened here, and whether the tab really
+ * opened goes back so JARVIS never claims one that the pop-up blocker stopped.
+ */
+export type OpenLinkResult = { summary?: string; error?: string }
+let onOpenLink: ((request: unknown) => OpenLinkResult) | null = null
+export function watchOpenLink(fn: (request: unknown) => OpenLinkResult) {
+  onOpenLink = fn
+}
+
+/** A web service that refused one of JARVIS's requests, named by the bridge. */
+export type Denial = { service: string; host: string | null; status: number | null; reason: string; tool: string }
+let onDenied: ((d: Denial) => void) | null = null
+export function watchDenied(fn: (d: Denial) => void) {
+  onDenied = fn
+}
+
+/** The id of the question being answered right now, or null between turns. */
+let liveAsk: string | null = null
 
 /** Blades arrive the same way panels do — pushed mid-turn, so the article is
  *  already open as he starts the sentence about it. */
@@ -203,6 +247,54 @@ function dispatch(ws: WebSocket) {
           .then(reply)
           .catch((err) => reply({ error: String(err?.message ?? err) }))
       }
+    } else if (msg.type === 'visuals' && msg.id) {
+      const id = msg.id
+      const reply = (payload: VisualsResult) => {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'reply', id, ...payload }))
+        }
+      }
+      // A call from an answer that has since been abandoned would otherwise
+      // hang its pictures on the next question.
+      if (!msg.turn || msg.turn !== liveAsk) {
+        reply({ summary: 'Nothing was shown: that answer was superseded.' })
+      } else if (!onVisuals) {
+        reply({ error: 'The interface has no picture handler.' })
+      } else {
+        onVisuals(msg.request)
+          .then(reply)
+          .catch((err) => reply({ error: String(err?.message ?? err) }))
+      }
+    } else if (msg.type === 'open_link' && msg.id) {
+      const id = msg.id
+      const reply = (payload: OpenLinkResult) => {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'reply', id, ...payload }))
+        }
+      }
+      // Synchronous on purpose: window.open has to run in this task, not after
+      // an await, or the browser treats it as even further from any gesture.
+      if (!msg.turn || msg.turn !== liveAsk) {
+        reply({ summary: 'Nothing was opened: that answer was superseded.' })
+      } else if (!onOpenLink) {
+        reply({ error: 'The interface has no link handler.' })
+      } else {
+        try {
+          reply(onOpenLink(msg.request))
+        } catch (err) {
+          reply({ error: String((err as Error)?.message ?? err) })
+        }
+      }
+    } else if (msg.type === 'denied' && typeof msg.service === 'string') {
+      if (!msg.ask || msg.ask === liveAsk) {
+        onDenied?.({
+          service: msg.service,
+          host: typeof msg.host === 'string' ? msg.host : null,
+          status: typeof msg.status === 'number' ? msg.status : null,
+          reason: typeof msg.reason === 'string' ? msg.reason : 'failed',
+          tool: typeof msg.tool === 'string' ? msg.tool : '',
+        })
+      }
     } else if (msg.type === 'ui' && msg.op) {
       // A `ui` frame with no args is normal — reset and clear take none — so an
       // absent args object is an empty one, not a reason to drop the command.
@@ -316,7 +408,8 @@ let pending: { finish: (fallback?: string) => void } | null = null
 export async function ask(
   prompt: string,
   handlers: AskHandlers,
-): Promise<{ text: string; tools: string[] }> {
+  mode: ResponseMode = 'auto',
+): Promise<{ text: string; tools: string[]; presenting?: boolean }> {
   /**
    * A new question supersedes the one in flight.
    *
@@ -370,11 +463,16 @@ export async function ask(
 
   return new Promise((resolve, reject) => {
     let done = false
+    /** The answer has been handed back; this listener only lingers for the
+     *  pictures, the panel and the timing still on their way. */
+    let released = false
     let timer = 0
 
     const cleanup = () => {
       done = true
-      pending = null
+      // Only our own slot: after an early release the next question owns it.
+      if (pending === slot) pending = null
+      if (liveAsk === id) liveAsk = null
       clearTimeout(timer)
       ws.removeEventListener('message', onMessage)
       ws.removeEventListener('close', onClose)
@@ -384,6 +482,7 @@ export async function ask(
     const finish = (fallback = '') => {
       if (done) return
       cleanup()
+      if (released) handlers.onSettled?.()
       // Prefer the streamed text; fall back to the final result if this build
       // didn't emit deltas.
       resolve({ text: (text || fallback).trim(), tools })
@@ -393,6 +492,26 @@ export async function ask(
       if (done) return
       cleanup()
       reject(err)
+    }
+
+    /**
+     * Everything he is going to say has been said; only the pictures or the
+     * panel are still being made. The turn is handed back now so the app can
+     * finish when the voice does and start listening again, instead of
+     * holding the user in guard mode while markup is written. The listener
+     * stays (and liveAsk with it) so the pictures still land beside this
+     * answer, and the slot is given up so the next question does not
+     * interrupt them — the bridge queues it behind this turn instead.
+     *
+     * If work resumes after the panel (another tool) and he has more to say,
+     * that text still reaches onText: the app speaks it as a continuation.
+     * Nothing he says is dropped because the turn was handed back early.
+     */
+    const release = () => {
+      if (done || released) return
+      released = true
+      if (pending === slot) pending = null
+      resolve({ text: text.trim(), tools, presenting: true })
     }
 
     const arm = () => {
@@ -434,10 +553,18 @@ export async function ask(
             handlers.onText(msg.delta ?? '')
             break
 
+          case 'spoken':
+            release()
+            break
+
           case 'tool':
-            if (!msg.name) break
+            if (released || !msg.name) break
             tools.push(msg.name)
             handlers.onTool(prettyToolName(msg.name))
+            break
+
+          case 'timing':
+            if (msg.timing) handlers.onTiming?.(msg.timing)
             break
 
           case 'done':
@@ -460,14 +587,18 @@ export async function ask(
       fail(new Error('The connection to the bridge failed.'))
     }
 
-    pending = { finish }
+    const slot = { finish }
+    pending = slot
+    liveAsk = id
     ws.addEventListener('message', onMessage)
     ws.addEventListener('close', onClose)
     ws.addEventListener('error', onError)
     arm()
 
     try {
-      ws.send(JSON.stringify({ type: 'ask', text: prompt, id }))
+      // The mode is the user's choice; which profile it means for this
+      // particular question is decided on the bridge (see profiles.mjs).
+      ws.send(JSON.stringify({ type: 'ask', text: prompt, id, mode }))
     } catch (err) {
       // The socket can go into CLOSING between connect() resolving and here.
       fail(err instanceof Error ? err : new Error(String(err)))

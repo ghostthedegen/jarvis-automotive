@@ -212,9 +212,11 @@ const RING_R = 0.74
  * Framing has to be driven by the viewport rather than by a constant, because
  * the plane is a fixed size in world units while the frame is not: the same
  * scale that leaves a comfortable margin on a 16:9 monitor runs the ring off
- * both edges of a portrait window.
+ * both edges of a portrait window. Smaller than the original 0.6 because the
+ * automotive layout shares the screen with panels on both sides, and
+ * --reactor-r in index.css is half of it — change both together.
  */
-const FIT = 0.60
+const FIT = 0.36
 
 export function Core({ drive }: { drive: Drive }) {
   const mat = useRef<THREE.ShaderMaterial>(null)

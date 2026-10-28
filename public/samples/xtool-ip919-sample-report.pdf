@@ -1,0 +1,114 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+2 0 obj
+<< /Length 1215 >>
+stream
+BT /F1 16 Tf 50 790 Td (XTOOL InPlus IP919 Pro - Diagnostic Report) Tj ET
+BT /F1 10 Tf 50 766 Td (SAMPLE DATA - not a real vehicle. Report layout assumed until a real export is tested.) Tj ET
+BT /F1 12 Tf 50 738 Td (Vehicle Information) Tj ET
+BT /F1 10 Tf 50 718 Td (VIN: WBA0SAMPLE0000001) Tj ET
+BT /F1 10 Tf 250 718 Td (Make: BMW) Tj ET
+BT /F1 10 Tf 380 718 Td (Model: 320d \(F30\)) Tj ET
+BT /F1 10 Tf 50 700 Td (Year: 2015) Tj ET
+BT /F1 10 Tf 250 700 Td (Engine: N47D20C 2.0 Diesel) Tj ET
+BT /F1 10 Tf 380 700 Td (Mileage: 98,450 mi) Tj ET
+BT /F1 10 Tf 50 682 Td (Customer: Sample Customer) Tj ET
+BT /F1 10 Tf 250 682 Td (Phone: 07700 900123) Tj ET
+BT /F1 10 Tf 380 682 Td (Registration: AB15 CDE) Tj ET
+BT /F1 10 Tf 50 664 Td (Software Version: V5.0.2) Tj ET
+BT /F1 10 Tf 250 664 Td (Test Time: 2026-10-20 09:42) Tj ET
+BT /F1 12 Tf 50 636 Td (System Scan) Tj ET
+BT /F1 10 Tf 50 616 Td (Engine \(DDE\)) Tj ET
+BT /F1 10 Tf 300 616 Td (2 faults) Tj ET
+BT /F1 10 Tf 50 598 Td (Transmission \(EGS\)) Tj ET
+BT /F1 10 Tf 300 598 Td (No fault) Tj ET
+BT /F1 10 Tf 50 580 Td (ABS / DSC) Tj ET
+BT /F1 10 Tf 300 580 Td (No fault) Tj ET
+BT /F1 10 Tf 50 562 Td (Airbag \(ACSM\)) Tj ET
+BT /F1 10 Tf 300 562 Td (No fault) Tj ET
+endstream
+endobj
+3 0 obj
+<< /Type /Page /Parent 6 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 1 0 R >> >> /Contents 2 0 R >>
+endobj
+4 0 obj
+<< /Length 1959 >>
+stream
+BT /F1 12 Tf 50 790 Td (Fault Codes) Tj ET
+BT /F1 10 Tf 50 770 Td (Engine Control Module \(DDE\)) Tj ET
+BT /F1 10 Tf 50 752 Td (Code) Tj ET
+BT /F1 10 Tf 120 752 Td (Description) Tj ET
+BT /F1 10 Tf 470 752 Td (Status) Tj ET
+BT /F1 10 Tf 50 734 Td (P0299) Tj ET
+BT /F1 10 Tf 120 734 Td (Turbocharger/Supercharger "A" Underboost Condition) Tj ET
+BT /F1 10 Tf 470 734 Td (Current) Tj ET
+BT /F1 10 Tf 50 716 Td (P0401) Tj ET
+BT /F1 10 Tf 120 716 Td (Exhaust Gas Recirculation "A" Flow Insufficient Detected) Tj ET
+BT /F1 10 Tf 470 716 Td (Stored) Tj ET
+BT /F1 12 Tf 50 688 Td (Live Data) Tj ET
+BT /F1 10 Tf 50 668 Td (Name) Tj ET
+BT /F1 10 Tf 290 668 Td (Value) Tj ET
+BT /F1 10 Tf 360 668 Td (Unit) Tj ET
+BT /F1 10 Tf 440 668 Td (Range) Tj ET
+BT /F1 10 Tf 50 650 Td (Engine speed) Tj ET
+BT /F1 10 Tf 290 650 Td (2450) Tj ET
+BT /F1 10 Tf 360 650 Td (rpm) Tj ET
+BT /F1 10 Tf 50 632 Td (Boost pressure \(actual\)) Tj ET
+BT /F1 10 Tf 290 632 Td (1420) Tj ET
+BT /F1 10 Tf 360 632 Td (hPa) Tj ET
+BT /F1 10 Tf 50 614 Td (Boost pressure \(specified\)) Tj ET
+BT /F1 10 Tf 290 614 Td (2050) Tj ET
+BT /F1 10 Tf 360 614 Td (hPa) Tj ET
+BT /F1 10 Tf 50 596 Td (Coolant temperature) Tj ET
+BT /F1 10 Tf 290 596 Td (88) Tj ET
+BT /F1 10 Tf 360 596 Td (°C) Tj ET
+BT /F1 10 Tf 440 596 Td (80-105) Tj ET
+BT /F1 10 Tf 50 578 Td (Battery voltage) Tj ET
+BT /F1 10 Tf 290 578 Td (13.9) Tj ET
+BT /F1 10 Tf 360 578 Td (V) Tj ET
+BT /F1 10 Tf 440 578 Td (12.0-14.8) Tj ET
+BT /F1 10 Tf 50 560 Td (Mass air flow) Tj ET
+BT /F1 10 Tf 290 560 Td (412) Tj ET
+BT /F1 10 Tf 360 560 Td (mg/stroke) Tj ET
+BT /F1 10 Tf 50 542 Td (EGR valve position) Tj ET
+BT /F1 10 Tf 290 542 Td (5) Tj ET
+BT /F1 10 Tf 360 542 Td (%) Tj ET
+BT /F1 10 Tf 50 524 Td (Turbo actuator duty cycle) Tj ET
+BT /F1 10 Tf 290 524 Td (92) Tj ET
+BT /F1 10 Tf 360 524 Td (%) Tj ET
+BT /F1 10 Tf 440 524 Td (5-95) Tj ET
+BT /F1 10 Tf 50 506 Td (Rail pressure) Tj ET
+BT /F1 10 Tf 290 506 Td (1180) Tj ET
+BT /F1 10 Tf 360 506 Td (bar) Tj ET
+endstream
+endobj
+5 0 obj
+<< /Type /Page /Parent 6 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 1 0 R >> >> /Contents 4 0 R >>
+endobj
+6 0 obj
+<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>
+endobj
+7 0 obj
+<< /Type /Catalog /Pages 6 0 R >>
+endobj
+8 0 obj
+<< /Title (SAMPLE XTOOL report - not a real vehicle) /Producer (jarvis scripts/make-sample-pdf.mjs) >>
+endobj
+xref
+0 9
+0000000000 65535 f 
+0000000009 00000 n 
+0000000106 00000 n 
+0000001373 00000 n 
+0000001499 00000 n 
+0000003510 00000 n 
+0000003636 00000 n 
+0000003699 00000 n 
+0000003748 00000 n 
+trailer
+<< /Size 9 /Root 7 0 R /Info 8 0 R >>
+startxref
+3866
+%%EOF

@@ -106,6 +106,17 @@ function aim(tint: Tint, css: string): THREE.Color {
 
 const STYLE_INDEX = { ring: 0, sphere: 1, wire: 2 } as const
 
+/**
+ * How far above the middle of the screen the reactor sits, as a fraction of the
+ * viewport height. The automotive layout puts the conversation under it, so it
+ * lives in the upper third rather than dead centre.
+ *
+ * Done with a view offset rather than by shrinking the canvas: the dust still
+ * fills the whole frame and the ring keeps its viewport-relative size. The HUD
+ * reads the same number as --reactor-lift in index.css — change both together.
+ */
+const REACTOR_LIFT = 0.16
+
 function Rig() {
   const drive = useMemo<Drive>(
     () => ({
@@ -174,6 +185,18 @@ function Rig() {
     state.camera.position.x = Math.sin(t * 0.13) * 0.35
     state.camera.position.y = Math.cos(t * 0.17) * 0.22
     state.camera.lookAt(0, 0, 0)
+
+    const { width, height } = state.size
+    const cam = state.camera as THREE.PerspectiveCamera
+    const lift = Math.round(height * REACTOR_LIFT)
+    if (
+      !cam.view ||
+      cam.view.fullWidth !== width ||
+      cam.view.fullHeight !== height ||
+      cam.view.offsetY !== lift
+    ) {
+      cam.setViewOffset(width, height, 0, lift, width, height)
+    }
   })
 
   // Nothing in here is lit: both the core and the dust are raw ShaderMaterials,

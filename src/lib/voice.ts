@@ -1,16 +1,29 @@
-import { BRIDGE_HTTP_URL } from '../config'
-import { getMic } from './audio'
-import { speakingNow, speakingSince } from './tts'
+import { BRIDGE_HTTP_URL, WAKE_BARE_NAME } from '../config'
+import { getMic, MicReleasedError } from './audio'
+import { speakingNow } from './tts'
 import { startVad, type Vad } from './vad'
 import { caps } from './capabilities'
+import { noteVoice } from './timing'
+import {
+  wakePattern,
+  OVERRIDE,
+  afterWake,
+  isInterrupt,
+  afterInterrupt,
+  makeAssembler,
+  type EndpointSettings,
+} from './turn'
+
+/** "Hey/Hi Jarvis" only, unless the bare name has been switched on. */
+const WAKE = wakePattern(WAKE_BARE_NAME === true)
 
 /**
  * The voice loop.
  *
  * One recogniser, running for the life of the page. It is never torn down for
  * a turn, and that single fact is most of what separates this from a kiosk:
- * the microphone is still open while JARVIS is talking, so you can cut him off
- * the way you would cut off a person.
+ * the microphone is still open while JARVIS is talking, so "Hi Jarvis" can cut
+ * him off mid-sentence.
  *
  * The obvious design — one recogniser hunting for the wake word, a second one
  * capturing the command, stopping the first to start the second because the
@@ -19,9 +32,13 @@ import { caps } from './capabilities'
  * restart leaves a quarter-second of deafness that eats whole wake words.
  *
  * Keeping the mic open costs one thing: JARVIS hears himself through the
- * speakers. That is handled here in text rather than in acoustics — see
- * `isEcho` — because the browser gives SpeechRecognition its own capture and
- * won't let us put a canceller in front of it.
+ * speakers. So while he is speaking ('guard') nothing heard is a turn, a
+ * caption, or a barge-in — the only thing listened for is the phrase "Hi
+ * Jarvis" (see INTERRUPT in turn.ts). Loudness is not evidence, because his own
+ * playback is loud; and neither is a transcript, because it is mostly him.
+ * Audio captured while he spoke stays marked as such however late its words
+ * come back, so a slow transcript cannot land in the next turn as a question.
+ * `isEcho` remains for the echo tail that reaches the mic after he stops.
  */
 
 export type VoiceMode =
@@ -29,7 +46,7 @@ export type VoiceMode =
   | 'wake'
   /** He is expecting you to speak. Everything is a command. */
   | 'command'
-  /** He is thinking or talking. Anything you say is an interruption. */
+  /** He is thinking or talking. Only "Hi Jarvis" is heard. */
   | 'guard'
   /** Something is playing that must not be transcribed at all. */
   | 'deaf'
@@ -37,12 +54,20 @@ export type VoiceMode =
 export type VoiceHandlers = {
   /** Read fresh on every result, so the app never has to re-subscribe. */
   mode: () => VoiceMode
-  /** Fired on his name, from a partial — waiting for endpointing feels slow.
-   *  `trailing` is whatever followed it, so "Jarvis, what's the weather" is
-   *  one breath rather than two turns. */
+  /** Read fresh on every decision, so a settings change applies mid-sentence. */
+  settings: () => EndpointSettings
+  /** Fired on his name. `trailing` is whatever followed it so far. It is NOT
+   *  the command: "Jarvis, what's the weather in —" is still being spoken, so
+   *  the voice loop keeps assembling it and delivers the whole thing through
+   *  onUtterance. The app should only start listening, without a greeting. */
   onWake: (trailing: string) => void
-  /** The user has genuinely started talking. This is the barge-in trigger. */
-  onSpeechStart: () => void
+  /** "Hi Jarvis" was said over him: stop talking and listen. `trailing` is
+   *  whatever followed it so far, already carried into the next turn — the
+   *  app only has to stop him and start listening. */
+  onInterrupt: (trailing: string) => void
+  /** The user is audibly speaking in command mode. Fired often; it only means
+   *  "do not give up on them yet". */
+  onHearing: () => void
   /** Live transcript, for the caption under the reactor. */
   onPartial: (text: string) => void
   /** A complete, endpointed utterance. */
@@ -55,6 +80,21 @@ export type Voice = {
   stop: () => void
   /** True while a recogniser is actually running. */
   live: () => boolean
+  /** Send what has been said so far, now — the push-to-talk Finish. Waits for
+   *  anything still being transcribed, so the last words are not lost. */
+  finish: () => void
+  /** Throw away anything said but not yet sent. */
+  cancel: () => void
+  /** Text assembled but not yet sent. */
+  held: () => string
+}
+
+const NO_VOICE: Voice = {
+  stop: () => {},
+  live: () => false,
+  finish: () => {},
+  cancel: () => {},
+  held: () => '',
 }
 
 // ---------------------------------------------------------------------------
@@ -65,190 +105,20 @@ export type Voice = {
 const WAKE_DEBOUNCE = 1500
 
 /**
- * His name, and the only wake phrase.
- *
- * The optional prefix is genuinely optional: addressing him by name alone is
- * correct, and during an answer "Jarvis" on its own is the natural way to cut
- * in. The negative lookahead keeps possessives ("Jarvis's job") from waking him.
- *
- * The alternates are not padding. "Jarvis" is not in a general dictation
- * model's high-frequency vocabulary, and Chrome routinely returns Travis,
- * Jervis, Jarvys or Java's for a perfectly clear utterance — every one of which
- * used to be silently discarded, so the wake word "just didn't work" with no
- * indication why. Better a rare false wake than a name that does not answer.
+ * Browser engine only: an interim "Hi Jarvis" must hold this long, across more
+ * than one update, before it counts. Chrome's first guess at a phrase is often
+ * revised ("hi Jarvis" -> "hey Jarvis"), and while he talks it may not finalise
+ * a result for seconds because the microphone never goes quiet.
  */
-const WAKE =
-  /\b(?:hey|hi|ok|okay|yo)?\s*(?:jarvis|jarvys|jervis|jarvis's|travis|jarviss|java's|jarv)\b(?!'s)/i
-
-/** Everything after the wake phrase, which is usually the actual command. */
-function afterWake(text: string): string {
-  const m = WAKE.exec(text)
-  if (!m) return ''
-  return text
-    .slice(m.index + m[0].length)
-    .replace(/^[\s,.:;!?-]+/, '')
-    .trim()
-}
-
-// ---------------------------------------------------------------------------
-// Assembling one utterance out of several segments
-// ---------------------------------------------------------------------------
+const INTERRUPT_STABLE_MS = 350
 
 /**
- * Why this exists.
- *
- * The voice-activity detector is an energy gate, and energy is a fact about the
- * room rather than about the sentence. It ends a segment after a fixed quiet
- * gap, so "what's the weather in — " *pause* " — London" is two segments, two
- * transcripts and, before this, two turns: the first one asking the model a
- * truncated question, the second arriving as a bare noun with no question left
- * to attach it to. People pause. They pause to think of the word, to look at
- * something, mid-list, before the important part. An assistant that treats the
- * first gap as the end of the thought is one you have to talk to carefully, and
- * having to talk carefully is the whole failure.
- *
- * So the segment is no longer the turn. Transcripts accumulate here, and the
- * turn fires only when the text looks finished AND the room has gone quiet.
- *
- * Crucially this costs nothing in the common case. A complete sentence with no
- * one speaking fires immediately — `holdFor` returns 0 — so the latency of an
- * ordinary question is exactly what it was. The waiting only happens when there
- * is a reason to wait.
+ * Browser engine only: a gap this long in the recogniser's results closes a
+ * segment and hands it to the assembler, which then waits out the rest of the
+ * configured silence. It used to be the whole decision at a fixed 900ms, so
+ * any pause longer than that sent the question.
  */
-
-/**
- * Ending on one of these means the sentence is not over, whatever the silence
- * says. Function words only: they are closed-class, so the list is complete in
- * a way a content-word list could never be, and none of them is a plausible
- * last word of a real request.
- */
-const CONTINUES =
-  /\b(and|or|but|so|because|since|if|when|while|that|which|who|whose|to|of|in|on|at|by|for|with|from|about|into|onto|over|under|between|through|the|a|an|my|your|his|her|its|our|their|is|are|was|were|be|been|do|does|did|have|has|had|can|could|would|should|will|shall|might|must|like|than|then|as|very|really|just|some|any|all|both|either|neither)$/i
-
-/** Trailing punctuation a transcriber emits mid-thought. */
-const TRAILS = /[,;:–—-]$/
-
-/**
- * A barge-in this soon after he starts a sentence is him, not you.
- *
- * Echo cancellation and the raised guard threshold stop most of his playback
- * reaching the detector, but the attack of the very first syllable is the
- * loudest, least-cancelled thing in the whole answer — it arrives before the
- * canceller has adapted to it. Without this, a long answer could interrupt
- * itself on its own first word, which reads as JARVIS refusing to speak.
- *
- * Kept short deliberately. This is the one window where a genuine interruption
- * is also least likely: the user has not yet heard enough to want to stop him.
- */
-const SELF_GUARD_MS = 350
-
-/**
- * A quiet gap this long with a finished-looking sentence ends the turn.
- *
- * Small on purpose: by the time a transcript reaches the assembler the detector
- * has already sat through SILENCE_MS of quiet and the transcriber has taken its
- * own few hundred milliseconds, so roughly a second of real silence has passed
- * already. All this window has to catch is someone drawing breath to add one
- * more clause. Making it generous here is what would make every ordinary
- * question feel slow.
- */
-const SETTLE_MS = 250
-/** ...and this long when the sentence is plainly unfinished. */
-const CONTINUE_MS = 1600
-/**
- * Nothing is held longer than this in total. A ceiling rather than a timer:
- * without it, someone who ends every clause on "and" could hold a turn open
- * for ever, and the assistant would look like it had stopped listening.
- */
-const MAX_HOLD_MS = 6000
-
-/**
- * How long to keep waiting, given what has been said so far.
- * 0 means "this is a complete thought, send it now".
- */
-function holdFor(text: string): number {
-  const words = text.trim().split(/\s+/).filter(Boolean)
-  if (!words.length) return CONTINUE_MS
-  // An explicit terminator is the speaker telling us they are done.
-  if (/[.!?]$/.test(text)) return 0
-  if (TRAILS.test(text.trim())) return CONTINUE_MS
-  if (CONTINUES.test(words[words.length - 1])) return CONTINUE_MS
-  // One or two words is usually the start of something, not the whole of it —
-  // except for the short commands that genuinely are complete.
-  if (words.length <= 2 && !OVERRIDE.test(text)) return CONTINUE_MS
-  return SETTLE_MS
-}
-
-type Assembler = {
-  /** Add a transcript. `active` is true if the user is audibly still going. */
-  feed: (text: string, active: boolean) => void
-  /** Send whatever is held right now, if anything. */
-  flush: () => void
-  /** Throw away whatever is held — used when he stands down. */
-  cancel: () => void
-  held: () => string
-}
-
-function makeAssembler(h: {
-  emit: (text: string) => void
-  partial: (text: string) => void
-}): Assembler {
-  let held = ''
-  let timer: ReturnType<typeof setTimeout> | null = null
-  let firstAt = 0
-
-  const clear = () => {
-    if (timer) clearTimeout(timer)
-    timer = null
-  }
-
-  const fire = () => {
-    clear()
-    const text = held.trim()
-    held = ''
-    firstAt = 0
-    if (text) h.emit(text)
-  }
-
-  return {
-    feed(text, active) {
-      if (!text.trim()) return
-      held = `${held} ${text}`.replace(/\s+/g, ' ').trim()
-      if (!firstAt) firstAt = Date.now()
-      // The caption shows the whole thought as it assembles, not just the
-      // fragment that happened to arrive last.
-      h.partial(held)
-      diag.holding = held
-      clear()
-
-      // Already talking again. Decide nothing now — the next transcript is
-      // part of this same sentence and will bring more of it.
-      if (active) {
-        timer = setTimeout(fire, MAX_HOLD_MS)
-        return
-      }
-
-      const wait = Math.min(
-        holdFor(held),
-        Math.max(0, MAX_HOLD_MS - (Date.now() - firstAt)),
-      )
-      diag.waitedMs = wait
-      if (wait === 0) {
-        fire()
-        return
-      }
-      timer = setTimeout(fire, wait)
-    },
-    flush: fire,
-    cancel() {
-      clear()
-      held = ''
-      firstAt = 0
-      diag.holding = ''
-    },
-    held: () => held,
-  }
-}
+const SEGMENT_GAP_MS = 700
 
 // ---------------------------------------------------------------------------
 // Hearing himself
@@ -260,14 +130,6 @@ const norm = (s: string) =>
     .replace(/[^a-z0-9' ]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
-
-/**
- * Short words that must always cut through, even when they collide with what
- * he happens to be saying. Suppressing "stop" because he just said "stop"
- * would be the single most infuriating failure this file could have.
- */
-const OVERRIDE =
-  /\b(stop|wait|jarvis|cancel|enough|quiet|hold on|shut up|never ?mind|forget it|no)\b/i
 
 /**
  * Words too common to be evidence of anything.
@@ -317,6 +179,19 @@ function isEcho(heard: string, spoken: string): boolean {
   return hits / content.length >= 0.6
 }
 
+/**
+ * What a re-sent recogniser result adds beyond the part already handed over:
+ * everything after as many words as were sent. Counted rather than matched,
+ * because the recogniser re-cases, re-punctuates and sometimes revises the
+ * earlier words as it goes — and repeating a revised phrase would be worse
+ * than losing a late correction to it.
+ */
+export function unconsumed(now: string, before: string): string {
+  const words = now.trim().split(/\s+/).filter(Boolean)
+  const old = norm(before).split(' ').filter(Boolean)
+  return words.slice(Math.min(old.length, words.length)).join(' ')
+}
+
 // ---------------------------------------------------------------------------
 // Diagnostics
 // ---------------------------------------------------------------------------
@@ -355,8 +230,10 @@ export const diag = {
   holding: '',
   /** How long the assembler decided to wait before sending, in ms. */
   waitedMs: 0,
-  /** Barge-ins suppressed because he had only just started the sentence. */
-  selfGuarded: 0,
+  /** Things heard while he spoke that were not "Hi Jarvis", and so ignored. */
+  ignored: 0,
+  /** Times "Hi Jarvis" stopped him. */
+  interrupts: 0,
   /** Transcription failures (network, or the bridge speech proxy). */
   restarts: 0,
   /** Milliseconds the last transcription round-trip took. */
@@ -371,6 +248,27 @@ function drop(why: string) {
 
 if (typeof window !== 'undefined') {
   ;(window as unknown as Record<string, unknown>).__voice = diag
+}
+
+/**
+ * Transcripts become turns here rather than one-per-segment — see turn.ts for
+ * why. Both engines build theirs the same way.
+ */
+function assemblerFor(h: VoiceHandlers) {
+  return makeAssembler({
+    emit: (text) => {
+      diag.dropped = ''
+      diag.accepted++
+      noteVoice('endpoint')
+      h.onUtterance(text)
+    },
+    partial: (text) => h.onPartial(text),
+    settings: h.settings,
+    note: (held, waitMs) => {
+      diag.holding = held
+      if (held) diag.waitedMs = waitMs
+    },
+  })
 }
 
 /**
@@ -390,13 +288,15 @@ export async function startVoice(h: VoiceHandlers): Promise<Voice> {
   try {
     await getMic()
   } catch (err) {
+    // Voice Mode went off while permission was pending: nothing to report.
+    if (err instanceof MicReleasedError) return NO_VOICE
     diag.lastError = 'mic'
     h.onError(
       err instanceof DOMException && err.name === 'NotAllowedError'
         ? 'Microphone access denied — voice input is unavailable.'
         : 'No microphone available.',
     )
-    return { stop: () => {}, live: () => false }
+    return NO_VOICE
   }
   diag.engine = caps().stt ? 'elevenlabs' : 'browser'
   return caps().stt ? startElevenVoice(h) : startBrowserVoice(h)
@@ -405,6 +305,7 @@ export async function startVoice(h: VoiceHandlers): Promise<Voice> {
 /** VAD + ElevenLabs Scribe. */
 async function startElevenVoice(h: VoiceHandlers): Promise<Voice> {
   let lastWake = 0
+  let lastInterrupt = 0
   let vad: Vad | null = null
 
   /**
@@ -419,35 +320,94 @@ async function startElevenVoice(h: VoiceHandlers): Promise<Voice> {
    *
    * Order is preserved because the drain is single-flight, which matters —
    * "London" arriving before "what's the weather in" is worse than either.
+   *
+   * Each segment carries whether he was speaking at any point while it was
+   * recorded. Its transcript can come back seconds later, after he has
+   * finished and the mode has moved on to listening — and the mode at that
+   * moment used to decide what it was, so the last sentence of his own answer
+   * arrived as the user's next question.
    */
-  const pendingAudio: Blob[] = []
+  const pendingAudio: { audio: Blob; guarded: boolean }[] = []
   let draining = false
+  /** The segment being recorded now overlapped his speech. */
+  let segGuarded = false
+  /** The segment being recorded now began while nothing was to be heard. */
+  let segDeaf = false
+
+  const assemble = assemblerFor(h)
 
   /**
-   * Transcripts become turns here rather than one-per-segment.
-   * See makeAssembler for why.
+   * Is the user still going? Not only "is the detector hearing speech right
+   * now": a segment already queued behind the one being transcribed is more of
+   * the same thought, and deciding the turn is over while its words are still
+   * in the queue is exactly how the first half of a sentence used to be sent
+   * on its own.
    */
-  const assemble = makeAssembler({
-    emit: (text) => {
-      diag.dropped = ''
-      diag.accepted++
-      diag.holding = ''
-      h.onUtterance(text)
-    },
-    partial: (text) => h.onPartial(text),
+  const at = () => ({
+    active: (vad?.meter().speaking ?? false) || pendingAudio.some((s) => !s.guarded),
+    quietForMs: vad?.meter().quietMs ?? Infinity,
   })
+
+  /** A segment produced no words. Whatever is held may now be complete. */
+  const nothingNew = () => {
+    const now = at()
+    if (!now.active) assemble.settle(now.quietForMs)
+  }
+
+  /**
+   * Finish, push-to-talk style. The last words are usually still on their way
+   * — being recorded, or at the transcriber — so this waits for both before
+   * sending, rather than sending everything except the end of the question.
+   */
+  let finishing = false
+  let awaitingCut = false
+  /** Bumped by cancel(), so a transcript already in flight is discarded. */
+  let epoch = 0
+  const completeFinish = () => {
+    if (!finishing || awaitingCut || draining || pendingAudio.length) return
+    finishing = false
+    assemble.flush()
+  }
+
+  /**
+   * Words heard over him. Only "Hi Jarvis" does anything; the rest is either
+   * his own voice or the room, and is dropped without a trace in the chat.
+   */
+  const heardOver = (said: string) => {
+    if (!isInterrupt(said, speakingNow())) {
+      diag.ignored++
+      drop(`heard "${said.slice(-40)}" while he was speaking — not "Hi Jarvis"`)
+      return
+    }
+    // Several segments queued during one answer can each contain the phrase.
+    if (Date.now() - lastInterrupt < WAKE_DEBOUNCE) return
+    const now = h.mode()
+    // Stood down, or went deaf, while the words were at the transcriber.
+    if (now !== 'guard' && now !== 'command') return
+    lastInterrupt = Date.now()
+    diag.interrupts++
+    diag.dropped = ''
+    const rest = afterInterrupt(said)
+    // What followed the phrase may be him still talking until he was stopped.
+    const trailing = rest && !isEcho(rest, speakingNow()) ? rest : ''
+    // He may already have finished on his own; then there is nothing to stop,
+    // but the words after the phrase are still the start of a question.
+    if (now === 'guard') h.onInterrupt(trailing)
+    if (trailing) assemble.feed(trailing, at())
+  }
 
   /**
    * Send one captured segment to the bridge and act on the words.
    *
-   * The mode is re-read here, not at capture time, because a barge-in flips the
-   * machine from 'guard' to 'listening' between the segment starting and its
-   * transcript arriving — and the transcript belongs to the mode the user is in
-   * now, not the one they interrupted.
+   * The mode is re-read here as well as at capture: a segment recorded while
+   * he spoke is only ever searched for "Hi Jarvis" (`guarded`), but one
+   * recorded while listening still has to respect a stand-down that happened
+   * while its transcript was on the way.
    */
-  const transcribe = async (blob: Blob) => {
+  const transcribe = async ({ audio: blob, guarded }: { audio: Blob; guarded: boolean }) => {
     const mode = h.mode()
     if (mode === 'deaf') return
+    const mine = epoch
     const t0 = performance.now()
     try {
       const res = await fetch(`${BRIDGE_HTTP_URL}/stt`, {
@@ -460,14 +420,26 @@ async function startElevenVoice(h: VoiceHandlers): Promise<Voice> {
         diag.restarts++
         diag.lastError = `stt ${res.status}`
         drop(`transcription failed (${res.status})`)
+        if (mode !== 'wake') nothingNew()
         return
       }
       const { text } = (await res.json()) as { text?: string }
+      // Cancelled while the request was out (the user typed instead).
+      if (mine !== epoch) return
       const said = (text ?? '').trim()
       diag.lastError = ''
 
       if (!said) {
         drop('nothing intelligible in the segment')
+        if (mode !== 'wake') nothingNew()
+        return
+      }
+
+      diag.heard = said
+      diag.heardAt = Date.now()
+
+      if (guarded || h.mode() === 'guard') {
+        heardOver(said)
         return
       }
 
@@ -475,19 +447,23 @@ async function startElevenVoice(h: VoiceHandlers): Promise<Voice> {
       // threshold stops most of it at the door; this catches the rest.
       if (isEcho(said, speakingNow())) {
         drop('echo of his own voice')
+        if (mode !== 'wake') nothingNew()
         return
       }
-
-      diag.heard = said
-      diag.heardAt = Date.now()
 
       if (mode === 'wake') {
         if (WAKE.test(said) && Date.now() - lastWake > WAKE_DEBOUNCE) {
           lastWake = Date.now()
           diag.wakes++
           diag.dropped = ''
-          diag.accepted++
-          h.onWake(afterWake(said))
+          // The words after his name are the start of the command, not the
+          // whole of it. They used to go straight to the model, so "Jarvis,
+          // what's the weather in" — pause — "London" asked about the weather
+          // in nowhere. Into the assembler with them instead, like any other
+          // piece of a turn; the app only has to start listening.
+          const trailing = afterWake(said, WAKE)
+          h.onWake(trailing)
+          if (trailing) assemble.feed(trailing, at())
         } else {
           drop(`heard "${said.slice(-40)}" — not his name`)
         }
@@ -495,12 +471,14 @@ async function startElevenVoice(h: VoiceHandlers): Promise<Voice> {
       }
 
       // Not a turn yet — a piece of one. The assembler decides when the thought
-      // is finished, reading the words and whether the room is still noisy.
-      assemble.feed(said, vad?.meter().speaking ?? false)
+      // is finished, reading the words and how long the room has been quiet.
+      noteVoice('transcript')
+      assemble.feed(said, at())
     } catch (err) {
       diag.restarts++
       diag.lastError = String(err)
       drop('could not reach the speech service')
+      if (mode !== 'wake') nothingNew()
     }
   }
 
@@ -515,6 +493,7 @@ async function startElevenVoice(h: VoiceHandlers): Promise<Voice> {
     } finally {
       draining = false
     }
+    completeFinish()
   }
 
   vad = await startVad({
@@ -522,24 +501,37 @@ async function startElevenVoice(h: VoiceHandlers): Promise<Voice> {
       const mode = h.mode()
       diag.mode = mode
       diag.sessions++
+      segDeaf = mode === 'deaf'
+      segGuarded = mode === 'guard'
       if (mode === 'deaf') return
       // Standing down mid-thought throws the thought away with it. Otherwise
       // held text would surface as the opening of the *next* conversation.
       if (mode === 'wake') assemble.cancel()
-      // The barge-in. In guard mode the user has started talking over him, and
-      // because the guard threshold is high this is a real interruption rather
-      // than leaked playback — so cut him off now, do not wait for the words.
-      if (mode === 'guard') {
-        const since = speakingSince()
-        if (since && Date.now() - since < SELF_GUARD_MS) {
-          diag.selfGuarded++
-          return
-        }
-        h.onSpeechStart()
+      // Talking again after a pause. Whatever is held is the first half of
+      // this, so nothing may be sent until this segment's words are in too —
+      // without this, a hold timer set during the pause went off in the middle
+      // of the second half. And it keeps the app from timing the user out
+      // while they are mid-question.
+      if (mode === 'command') {
+        assemble.activity()
+        h.onHearing()
       }
+      // Nothing happens on loudness in guard mode. This used to be the
+      // barge-in, and it was how his own playback, a cough or a passing lorry
+      // stopped him mid-answer: energy cannot say who is talking. The segment
+      // is still transcribed, but only to look for "Hi Jarvis".
     },
     onEnd: (blob) => {
-      pendingAudio.push(blob)
+      awaitingCut = false
+      const guarded = segGuarded || h.mode() === 'guard'
+      const deaf = segDeaf
+      segGuarded = false
+      segDeaf = false
+      if (deaf) return
+      // The detector closed the segment after a run of silence; the speech
+      // itself ended at its last loud frame, which is what the user felt.
+      if (!guarded) noteVoice('speechEnd', performance.now() - (vad?.meter().quietMs ?? 0))
+      pendingAudio.push({ audio: blob, guarded })
       void drain()
     },
     onLevel: (v) => {
@@ -567,6 +559,8 @@ async function startElevenVoice(h: VoiceHandlers): Promise<Voice> {
   const guardPoll = setInterval(() => {
     const mode = h.mode()
     vad?.setGuard(mode === 'guard')
+    // He started speaking part-way through a segment: the rest of it is him.
+    if (mode === 'guard' && vad?.meter().speaking) segGuarded = true
     // He has stood down — by Escape, by the idle timeout, or by dropping back
     // to the wake word. Anything half-said belonged to a conversation that is
     // over, and letting the hold expire later would open the next one with a
@@ -582,6 +576,18 @@ async function startElevenVoice(h: VoiceHandlers): Promise<Voice> {
       diag.running = false
     },
     live: () => vad?.live() ?? false,
+    finish: () => {
+      finishing = true
+      if (vad?.cut()) awaitingCut = true
+      completeFinish()
+    },
+    cancel: () => {
+      finishing = false
+      epoch++
+      pendingAudio.length = 0
+      assemble.cancel()
+    },
+    held: () => assemble.held(),
   }
 }
 
@@ -604,7 +610,7 @@ function startBrowserVoice(h: VoiceHandlers): Voice {
     (window as any).SpeechRecognition ?? (window as any).webkitSpeechRecognition
   if (!Ctor) {
     h.onError('This browser has no speech recognition — use Chrome or Edge, or add an ElevenLabs key.')
-    return { stop: () => {}, live: () => false }
+    return NO_VOICE
   }
 
   let stopped = false
@@ -612,22 +618,37 @@ function startBrowserVoice(h: VoiceHandlers): Voice {
   let rec: any = null
   let settled = ''
   let interim = ''
-  let started = false
-  let barged = false
   let lastWake = 0
+  let lastInterrupt = 0
+  /** An interim "Hi Jarvis" waiting to prove it is not a first guess. */
+  let candidate: { index: number; since: number; updates: number } | null = null
+  /** Whether the mode watcher last saw him speaking. */
+  let wasGuard = false
   let lastAlive = Date.now()
+  /** When the recogniser last reported a word. Its silence is our silence:
+   *  this engine has no energy gate, so a result arriving is the only
+   *  evidence that someone is still speaking. */
+  let lastResultAt = 0
+  /** The current utterance began with his name, which is still in the
+   *  recogniser's text and has to come off the front before it is sent. */
+  let fromWake = false
+  /**
+   * Chrome re-sends a result that is still pending IN FULL on every update,
+   * and keeps it pending across a pause more often than not. So when a segment
+   * closes and its words go to the assembler, the same words come back at the
+   * front of the next update — and the turn used to be sent as "what's the
+   * weather in what's the weather in London". These are the raw transcripts
+   * of pending results as last seen (by result index), and of those already
+   * handed over, so only what is genuinely new is taken from a re-send.
+   */
+  const pendingRaw = new Map<number, string>()
+  let consumed = new Map<number, string>()
+  let lastMode: VoiceMode | '' = ''
   let silenceTimer: ReturnType<typeof setTimeout> | null = null
 
   /** Same assembly rules as the premium path — a pause is not a full stop. */
-  const assemble = makeAssembler({
-    emit: (text) => {
-      diag.dropped = ''
-      diag.accepted++
-      diag.holding = ''
-      h.onUtterance(text)
-    },
-    partial: (text) => h.onPartial(text),
-  })
+  const assemble = assemblerFor(h)
+  const quietFor = () => (lastResultAt ? Date.now() - lastResultAt : Infinity)
 
   const touch = () => {
     lastAlive = Date.now()
@@ -642,18 +663,30 @@ function startBrowserVoice(h: VoiceHandlers): Voice {
     clearSilence()
     settled = ''
     interim = ''
-    started = false
-    barged = false
+    candidate = null
   }
 
   const emit = () => {
-    const text = `${settled} ${interim}`.replace(/\s+/g, ' ').trim()
+    let text = `${settled} ${interim}`.replace(/\s+/g, ' ').trim()
     const mode = h.mode()
+    if (interim) consumed = new Map(pendingRaw)
     reset()
-    if (!text || mode === 'deaf') return
+    if (mode === 'guard') {
+      if (text) drop(`heard "${text.slice(-40)}" while he was speaking — not "Hi Jarvis"`)
+      return
+    }
+    if (!text || mode === 'deaf') {
+      if (mode !== 'deaf') assemble.settle(quietFor())
+      return
+    }
     if (isEcho(text, speakingNow())) {
       drop('echo of his own voice')
+      assemble.settle(quietFor())
       return
+    }
+    if (fromWake && mode !== 'wake') {
+      fromWake = false
+      text = afterWake(text, WAKE) || (WAKE.test(text) ? '' : text)
     }
     diag.heard = text
     diag.heardAt = Date.now()
@@ -664,39 +697,129 @@ function startBrowserVoice(h: VoiceHandlers): Voice {
         diag.wakes++
         diag.dropped = ''
         diag.accepted++
-        h.onWake(afterWake(text))
+        const trailing = afterWake(text, WAKE)
+        h.onWake(trailing)
+        if (trailing) assemble.feed(trailing, { active: false, quietForMs: quietFor() })
       } else {
         drop(`heard "${text.slice(-40)}" — not his name`)
       }
       return
     }
-    // The recogniser has already endpointed on its own 900ms gap; the assembler
-    // decides whether that gap actually ended the thought. `false` because a
-    // result only reaches here once the recogniser has gone quiet.
-    assemble.feed(text, false)
+    // The recogniser has gone quiet for a segment gap; the assembler decides
+    // whether that gap actually ended the thought, using the configured
+    // silence. Not active, because emit only runs once results have stopped.
+    noteVoice('transcript')
+    assemble.feed(text, { active: false, quietForMs: quietFor() })
   }
 
   const bumpSilence = () => {
     clearSilence()
-    // Endpoint on a short quiet gap; the ElevenLabs path tunes this more
-    // finely, but a fixed window is plenty for the fallback.
-    silenceTimer = setTimeout(emit, 900)
+    // Close the segment on a short quiet gap and let the assembler judge the
+    // turn. Never longer than the configured end-of-sentence silence, or that
+    // setting could not be turned down below this.
+    silenceTimer = setTimeout(emit, Math.min(SEGMENT_GAP_MS, h.settings().endSilenceMs))
+  }
+
+  /**
+   * Results while he is speaking. They are mostly his own voice, so none of it
+   * is kept, shown or sent — the only question asked of them is whether the
+   * user said "Hi Jarvis" over him.
+   *
+   * A final result is trusted at once. An interim one has to survive another
+   * update and a short while, because it is a guess Chrome often revises.
+   */
+  const heardOver = (e: any) => {
+    const spoken = speakingNow()
+    for (let i = e.resultIndex; i < e.results.length; i++) {
+      const raw = e.results[i][0].transcript as string
+      const final = Boolean(e.results[i].isFinal)
+      diag.heard = raw
+      diag.heardAt = Date.now()
+      if (!isInterrupt(raw, spoken)) {
+        if (candidate?.index === i) candidate = null
+        continue
+      }
+      if (!final) {
+        const c = candidate
+        if (!c || c.index !== i) {
+          candidate = { index: i, since: Date.now(), updates: 1 }
+          continue
+        }
+        c.updates++
+        if (c.updates < 2 || Date.now() - c.since < INTERRUPT_STABLE_MS) continue
+      }
+      if (Date.now() - lastInterrupt < WAKE_DEBOUNCE) return
+      takeInterrupt(e, raw)
+      return
+    }
+    diag.ignored++
+    drop(`heard "${diag.heard.slice(-40)}" while he was speaking — not "Hi Jarvis"`)
+  }
+
+  const takeInterrupt = (e: any, raw: string) => {
+    lastInterrupt = Date.now()
+    diag.interrupts++
+    diag.dropped = ''
+    // Everything in this session so far is spent: Chrome will keep re-sending
+    // the pending results, which hold his voice and the phrase itself. Only
+    // words that arrive after this point belong to the next question. Marked
+    // rather than restarting the recogniser, so the user can carry straight on
+    // without losing words to the restart.
+    consumed = new Map()
+    for (let i = 0; i < e.results.length; i++) {
+      if (!e.results[i].isFinal) consumed.set(i, e.results[i][0].transcript as string)
+    }
+    reset()
+    fromWake = false
+    const rest = afterInterrupt(raw)
+    const trailing = rest && !isEcho(rest, speakingNow()) ? rest : ''
+    // Out of guard by our own hand; the watcher must not also restart.
+    wasGuard = false
+    h.onInterrupt(trailing)
+    if (trailing) {
+      settled = trailing
+      lastResultAt = Date.now()
+      h.onPartial(trailing)
+      bumpSilence()
+    }
   }
 
   const onResult = (e: any) => {
     touch()
     const mode = h.mode()
     diag.mode = mode
+    // Back on standby: what was said in the conversation that just ended must
+    // not be searched for his name, or the "Jarvis" that opened it wakes him
+    // again on the very next sound.
+    if (mode !== lastMode) {
+      if (mode === 'wake') {
+        settled = ''
+        fromWake = false
+      }
+      lastMode = mode
+    }
     if (mode === 'deaf') {
       interim = ''
       return
     }
+    if (mode === 'guard') {
+      heardOver(e)
+      return
+    }
     let fresh = ''
     interim = ''
+    pendingRaw.clear()
     for (let i = e.resultIndex; i < e.results.length; i++) {
-      const chunk = e.results[i][0].transcript as string
-      if (e.results[i].isFinal) fresh += chunk
-      else interim += chunk
+      const raw = e.results[i][0].transcript as string
+      const before = consumed.get(i)
+      const chunk = before === undefined ? raw : unconsumed(raw, before)
+      if (e.results[i].isFinal) {
+        fresh += ` ${chunk}`
+        consumed.delete(i)
+      } else {
+        interim += ` ${chunk}`
+        pendingRaw.set(i, raw)
+      }
     }
     const heard = `${settled}${fresh} ${interim}`.replace(/\s+/g, ' ').trim()
     if (!heard) return
@@ -710,65 +833,91 @@ function startBrowserVoice(h: VoiceHandlers): Voice {
       if (WAKE.test(heard) && Date.now() - lastWake > WAKE_DEBOUNCE) {
         lastWake = Date.now()
         diag.wakes++
-        const trailing = afterWake(heard)
-        reset()
+        // This fires on a PARTIAL, so whatever follows his name is the first
+        // word or two of a sentence still being spoken. It used to be sent to
+        // the model on the spot — "Jarvis, what's the weather in London"
+        // could arrive as a turn asking "what's" — and the rest of the
+        // sentence then barged in on the answer to it. Now the wake only
+        // switches him to listening; the same utterance carries on below as a
+        // command and is sent when the speaker has actually finished.
+        const m = WAKE.exec(settled)
+        settled = m ? settled.slice(m.index) : ''
+        clearSilence()
+        fromWake = true
+        const trailing = afterWake(heard, WAKE)
         h.onWake(trailing)
-      } else if (settled.length > 400) {
-        settled = ''
+        if (!trailing) return
+      } else {
+        if (settled.length > 400) settled = ''
+        return
       }
-      return
+    } else {
+      settled += fresh
     }
 
-    settled += fresh
     const full = `${settled} ${interim}`.replace(/\s+/g, ' ').trim()
-    if (!started || (mode === 'guard' && !barged)) {
-      const words = full.split(/\s+/).filter(Boolean).length
-      if (mode === 'guard') {
-        // An override word cuts through everything below it — "stop" has to
-        // work on the first syllable or it is not a stop button.
-        if (!OVERRIDE.test(full)) {
-          // His own first syllable, same as the premium path. This engine has
-          // no energy gate, so without the clock the only defence is the word
-          // count below, and a single clear word is exactly what leaks first.
-          const since = speakingSince()
-          if (since && Date.now() - since < SELF_GUARD_MS) {
-            diag.selfGuarded++
-            return
-          }
-          // Two words before this engine believes an interruption. The energy
-          // path can be instant because it triggers on loudness the canceller
-          // has already had a pass at; here the evidence is a transcript of
-          // audio that includes his own playback, and one word of that is not
-          // evidence of anything.
-          if (words < 2) return
-        }
-      }
-      started = true
-      if (mode === 'guard') barged = true
-      h.onSpeechStart()
+    // His name on its own, re-sent as the recogniser refines it. Not the user
+    // starting a command, and treating it as one cut the greeting off.
+    if (fromWake && !afterWake(full, WAKE) && WAKE.test(full)) return
+    lastResultAt = Date.now()
+    // The recogniser's last word is the nearest thing this engine has to the
+    // end of speech; it trails the voice by a little.
+    noteVoice('speechEnd')
+    if (h.mode() === 'command') {
+      assemble.activity()
+      h.onHearing()
     }
     diag.dropped = ''
     // Show the whole thought, not just the fragment being spoken now — there
     // may be an earlier half of it held by the assembler.
     const carried = assemble.held()
-    h.onPartial(carried ? `${carried} ${full}` : full)
+    const shown = fromWake ? afterWake(full) || full : full
+    h.onPartial(carried ? `${carried} ${shown}` : shown)
     bumpSilence()
+  }
+
+  /**
+   * Start a fresh recogniser session. Used after text has been taken out of
+   * the current one by hand: Chrome re-sends a pending result in full on every
+   * update, so without a new session the words just sent would come back as
+   * the start of the next turn.
+   */
+  const restart = () => {
+    // Retired before it is aborted: Chrome can still deliver results between
+    // abort() and onend, and those belong to the session being thrown away.
+    const old = rec
+    rec = null
+    try {
+      old?.abort()
+    } catch {
+      /* already gone — onend respawns it either way */
+    }
   }
 
   const spin = () => {
     if (stopped || running) return
-    rec = new Ctor()
-    rec.continuous = true
-    rec.interimResults = true
-    rec.lang = 'en-GB'
-    rec.onstart = () => {
+    const me = new Ctor()
+    rec = me
+    me.continuous = true
+    me.interimResults = true
+    me.lang = 'en-GB'
+    me.onstart = () => {
+      if (rec !== me) return
+      // Result indices start again from zero in a new session.
+      pendingRaw.clear()
+      consumed.clear()
       running = true
       diag.running = true
       diag.sessions++
       touch()
     }
-    rec.onresult = onResult
-    rec.onerror = (ev: any) => {
+    // Only the current session speaks for the microphone. A retired one — by a
+    // restart, or by the heartbeat — can still fire late, and its pending text
+    // is exactly the stale transcript that used to resurface as a new turn.
+    me.onresult = (e: any) => {
+      if (rec === me) onResult(e)
+    }
+    me.onerror = (ev: any) => {
       diag.lastError = String(ev.error ?? '')
       if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') {
         stopped = true
@@ -776,7 +925,9 @@ function startBrowserVoice(h: VoiceHandlers): Voice {
         h.onError('Microphone access was refused — voice input is unavailable.')
       }
     }
-    rec.onend = () => {
+    me.onend = () => {
+      // The heartbeat has already replaced it; this is the old one going quiet.
+      if (rec && rec !== me) return
       running = false
       diag.running = false
       touch()
@@ -784,14 +935,35 @@ function startBrowserVoice(h: VoiceHandlers): Voice {
       if (!stopped) setTimeout(spin, 80)
     }
     try {
-      rec.start()
+      me.start()
     } catch {
+      if (rec === me) rec = null
       running = false
       setTimeout(spin, 250)
     }
   }
 
   spin()
+
+  /**
+   * He has started or stopped being audible.
+   *
+   * Starting: whatever was mid-segment is dropped, not sent — it would be sent
+   * while he talks. Stopping: a fresh session. Chrome holds his last sentence
+   * in a pending result and re-sends it with the next update, so without this
+   * the end of every answer came back as the opening of the user's next turn.
+   */
+  const modeWatch = setInterval(() => {
+    if (stopped) return
+    const guard = h.mode() === 'guard'
+    if (guard && !wasGuard) reset()
+    if (!guard && wasGuard) {
+      reset()
+      fromWake = false
+      restart()
+    }
+    wasGuard = guard
+  }, 100)
 
   // The heartbeat. If nothing has been heard from the engine for a while it has
   // gone quiet on us — tear it down and build a fresh one.
@@ -817,6 +989,7 @@ function startBrowserVoice(h: VoiceHandlers): Voice {
     stop: () => {
       stopped = true
       clearInterval(health)
+      clearInterval(modeWatch)
       clearSilence()
       assemble.cancel()
       diag.running = false
@@ -827,5 +1000,19 @@ function startBrowserVoice(h: VoiceHandlers): Voice {
       }
     },
     live: () => running,
+    finish: () => {
+      const pending = Boolean(`${settled}${interim}`.trim())
+      if (pending) emit()
+      assemble.flush()
+      if (pending) restart()
+    },
+    cancel: () => {
+      const pending = Boolean(`${settled}${interim}`.trim())
+      reset()
+      fromWake = false
+      assemble.cancel()
+      if (pending) restart()
+    },
+    held: () => assemble.held(),
   }
 }

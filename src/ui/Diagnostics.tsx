@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useStore } from '../store'
+import { stages, timing, type Trace } from '../lib/timing'
 
 /**
  * The "why can't he hear me / why can't I hear him" panel.
@@ -42,6 +43,71 @@ type TtsDiag = {
   rescued: number
   voice: string
   lastText: string
+}
+
+/** A duration for the latency rows: ms under a second, seconds above. */
+const dur = (ms: number | null | undefined) =>
+  ms == null ? '—' : ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(2)}s`
+
+/** Worth a second look. Not a verdict — a diagnosis is allowed to think. */
+const SLOW_MS = 2500
+
+/** Which brain answered, and on what. */
+function routeOf(t: Trace): string {
+  if (t.route === 'local') return 'local — no model call'
+  const b = t.bridge
+  if (!b) return t.abandoned ? 'model · cut off' : 'model · waiting…'
+  return `${b.profile ?? '?'} (${b.why ?? '—'}) · ${b.model ?? '?'} at ${b.effort ?? '?'}`
+}
+
+/**
+ * The last turn, stage by stage, in the order the time is spent. Each stage
+ * that has no meaning for the turn (no speech end on a typed question, no
+ * bridge figures for a local one) shows a dash rather than a zero.
+ */
+function Latency() {
+  const [last, ...earlier] = timing.traces
+  if (!last) return <Row k="last turn" v="— none yet" />
+  const st = stages(last)
+  const b = last.bridge
+  const slow = (v: number | null) => v != null && v > SLOW_MS
+  return (
+    <>
+      <Row k="question" v={`"${last.said.slice(0, 60)}${last.said.length > 60 ? '…' : ''}"`} />
+      <Row k="route" v={routeOf(last)} />
+      <Row k="silence wait" v={dur(st.endpointing)} bad={slow(st.endpointing)} />
+      <Row k="transcript in" v={dur(st.transcription)} />
+      <Row k="to bridge" v={dur(st.handoff)} />
+      <Row k="bridge queue" v={dur(st.bridgeQueue)} bad={slow(st.bridgeQueue)} />
+      <Row k="api first byte" v={dur(st.firstByte)} bad={slow(st.firstByte)} />
+      <Row k="think + tools" v={dur(st.toFirstWord)} bad={slow(st.toFirstWord)} />
+      <Row k="first text" v={dur(st.firstText)} bad={slow(st.firstText)} />
+      <Row k="text on screen" v={dur(st.display)} />
+      <Row k="text to voice" v={dur(st.voice)} bad={slow(st.voice)} />
+      <Row k="first sound" v={dur(st.perceived)} bad={slow(st.perceived)} />
+      <Row k="answer heard" v={dur(st.toAnswer)} bad={slow(st.toAnswer)} />
+      <Row k="complete" v={dur(st.total)} />
+      {b?.tools?.length ? (
+        <Row k="tools" v={b.tools.map((x) => `${x.name.replace(/^mcp__/, '')} ${dur(x.ms)}`).join(', ')} />
+      ) : null}
+      {b && (
+        <Row
+          k="model calls"
+          v={`${b.apiCalls ?? '—'} · in ${b.inputTokens ?? '—'} + cache ${b.cacheRead ?? '—'}/${b.cacheWrite ?? '—'} · out ${b.outputTokens ?? '—'}`}
+        />
+      )}
+      {earlier.slice(0, 4).map((t) => {
+        const e = stages(t)
+        return (
+          <Row
+            key={t.seq}
+            k={`#${t.seq} ${t.route === 'local' ? 'local' : (t.bridge?.profile ?? '—')}`}
+            v={`answer ${dur(e.toAnswer)} · done ${dur(e.total)}${t.abandoned ? ' · cut off' : ''} · "${t.said.slice(0, 28)}"`}
+          />
+        )
+      })}
+    </>
+  )
 }
 
 const ago = (t: number) => (t ? `${((Date.now() - t) / 1000).toFixed(1)}s ago` : '—')
@@ -118,6 +184,9 @@ export function Diagnostics() {
       <Row k="last heard" v={v.heard ? `"${v.heard}" ${ago(v.heardAt ?? 0)}` : '— nothing yet'} bad={!v.heard} />
       <Row k="last drop" v={v.dropped || '—'} bad={Boolean(v.dropped)} />
       <Row k="error" v={v.lastError || '—'} bad={Boolean(v.lastError)} />
+
+      <div className="diag-sec">LATENCY · last turn</div>
+      <Latency />
 
       <div className="diag-sec">SPEAKING · press T to test</div>
       <Row k="engine" v={String(t.engine ?? 'system')} />

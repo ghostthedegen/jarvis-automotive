@@ -1,0 +1,69 @@
+{
+  "generation_method": "Built-in image_gen.imagegen tool via imagegen skill; one independent generation per component",
+  "model": "Not exposed by tool; unspecified",
+  "created_date": "2026-10-26",
+  "requested_resolution": "1024x1024",
+  "note": "Actual dimensions are recorded in manifest.json; no resize or image retouching performed.",
+  "prompts": [
+    {
+      "id": "jarvis-demo-turbocharger-ai-v1",
+      "component_name": "Turbocharger",
+      "filename": "turbocharger-ai-v1.png",
+      "prompt": "Use case: scientific-educational. Asset type: generic automotive component reference illustration for JARVIS. Create one square 1024x1024 image. Style: realistic high-quality 3D technical illustration with workshop product lighting, sharp external material detail, charcoal neutral seamless background and matte workshop surface, soft contact shadow, silver metal and natural component colours. Center the entire component in a three-quarter view, generous margins, component occupies about 70 percent of frame. This is an illustrative generic design, not a photograph or an OEM diagram. No brand logos, part numbers, compatibility claims, measurements, installation arrows or vehicle context. No extra components. Add a small clean legible bottom caption exactly \"AI-generated illustration\". Subject: A single generic automotive exhaust turbocharger, snail-shaped cast compressor and turbine housings joined by central bearing housing, compressor inlet showing plausible impeller, external wastegate actuator and short linkage."
+    },
+    {
+      "id": "jarvis-demo-charge-air-hose-ai-v1",
+      "component_name": "Charge-air hose",
+      "filename": "charge-air-hose-ai-v1.png",
+      "prompt": "Use case: scientific-educational. Asset type: generic automotive component reference illustration for JARVIS. Create one square 1024x1024 image. Style: realistic high-quality 3D technical illustration with workshop product lighting, sharp external material detail, charcoal neutral seamless background and matte workshop surface, soft contact shadow, silver metal and natural component colours. Center the entire component in a three-quarter view, generous margins, component occupies about 70 percent of frame. This is an illustrative generic design, not a photograph or an OEM diagram. No brand logos, part numbers, compatibility claims, measurements, installation arrows or vehicle context. No extra components. Add a small clean legible bottom caption exactly \"AI-generated illustration\". Subject: A single generic reinforced black rubber charge-air boost hose, curved elbow with realistic thick walls and metal band clamps at its two open ends. No turbocharger or other components."
+    },
+    {
+      "id": "jarvis-demo-intercooler-ai-v1",
+      "component_name": "Intercooler",
+      "filename": "intercooler-ai-v1.png",
+      "prompt": "Use case: scientific-educational. Asset type: generic automotive component reference illustration for JARVIS. Create one square 1024x1024 image. Style: realistic high-quality 3D technical illustration with workshop product lighting, sharp external material detail, charcoal neutral seamless background and matte workshop surface, soft contact shadow, silver metal and natural component colours. Center the entire component in a three-quarter view, generous margins, component occupies about 70 percent of frame. This is an illustrative generic design, not a photograph or an OEM diagram. No brand logos, part numbers, compatibility claims, measurements, installation arrows or vehicle context. No extra components. Add a small clean legible bottom caption exactly \"AI-generated illustration\". Subject: A single generic air-to-air automotive intercooler, rectangular aluminium fin-and-tube core with cast end tanks and an inlet and outlet stub, externally visible fins. No radiator filler cap."
+    },
+    {
+      "id": "jarvis-demo-map-boost-pressure-sensor-ai-v1",
+      "component_name": "MAP / boost pressure sensor",
+      "filename": "map-boost-pressure-sensor-ai-v1.png",
+      "prompt": "Use case: scientific-educational. Asset type: generic automotive component reference illustration for JARVIS. Create one square 1024x1024 image. Style: realistic high-quality 3D technical illustration with workshop product lighting, sharp external material detail, charcoal neutral seamless background and matte workshop surface, soft contact shadow, silver metal and natural component colours. Center the entire component in a three-quarter view, generous margins, component occupies about 70 percent of frame. This is an illustrative generic design, not a photograph or an OEM diagram. No brand logos, part numbers, compatibility claims, measurements, installation arrows or vehicle context. No extra components. Add a small clean legible bottom caption exactly \"AI-generated illustration\". Subject: A single generic automotive manifold absolute pressure (MAP / boost pressure) sensor, small black moulded sensor body, electrical connector socket, mounting ear and short O-ring sealed pressure sensing probe. No invented cutaways."
+    },
+    {
+      "id": "jarvis-demo-egr-valve-ai-v1",
+      "component_name": "EGR valve",
+      "filename": "egr-valve-ai-v1.png",
+      "prompt": "Use case: scientific-educational. Asset type: generic automotive component reference illustration for JARVIS. Create one square 1024x1024 image. Style: realistic high-quality 3D technical illustration with workshop product lighting, sharp external material detail, charcoal neutral seamless background and matte workshop surface, soft contact shadow, silver metal and natural component colours. Center the entire component in a three-quarter view, generous margins, component occupies about 70 percent of frame. This is an illustrative generic design, not a photograph or an OEM diagram. No brand logos, part numbers, compatibility claims, measurements, installation arrows or vehicle context. No extra components. Add a small clean legible bottom caption exactly \"AI-generated illustration\". Subject: A single generic automotive exhaust gas recirculation (EGR) valve assembly with cast metal exhaust passage housing, round flanged gas port and attached black electric actuator and electrical connector."
+    },
+    {
+      "id": "jarvis-demo-oxygen-sensor-ai-v1",
+      "component_name": "Oxygen sensor",
+      "filename": "oxygen-sensor-ai-v1.png",
+      "prompt": "Use case: scientific-educational. Asset type: generic automotive component reference illustration for JARVIS. Create one square 1024x1024 image. Style: realistic high-quality 3D technical illustration with workshop product lighting, sharp external material detail, charcoal neutral seamless background and matte workshop surface, soft contact shadow, silver metal and natural component colours. Center the entire component in a three-quarter view, generous margins, component occupies about 70 percent of frame. This is an illustrative generic design, not a photograph or an OEM diagram. No brand logos, part numbers, compatibility claims, measurements, installation arrows or vehicle context. No extra components. Add a small clean legible bottom caption exactly \"AI-generated illustration\". Subject: A single generic automotive oxygen lambda sensor, threaded metal hexagonal body, perforated protective sensing tip, attached short insulated lead and electrical connector. Entire lead visible."
+    },
+    {
+      "id": "jarvis-demo-fuel-injector-ai-v1",
+      "component_name": "Fuel injector",
+      "filename": "fuel-injector-ai-v1.png",
+      "prompt": "Use case: scientific-educational. Asset type: generic automotive component reference illustration for JARVIS. Create one square 1024x1024 image. Style: realistic high-quality 3D technical illustration with workshop product lighting, sharp external material detail, charcoal neutral seamless background and matte workshop surface, soft contact shadow, silver metal and natural component colours. Center the entire component in a three-quarter view, generous margins, component occupies about 70 percent of frame. This is an illustrative generic design, not a photograph or an OEM diagram. No brand logos, part numbers, compatibility claims, measurements, installation arrows or vehicle context. No extra components. Add a small clean legible bottom caption exactly \"AI-generated illustration\". Subject: A single generic automotive common-rail diesel fuel injector, long slim metal body with hexagonal sections, fine nozzle at tip, high pressure fuel inlet and black electrical connector. External view only."
+    },
+    {
+      "id": "jarvis-demo-dpf-assembly-ai-v1",
+      "component_name": "DPF assembly",
+      "filename": "dpf-assembly-ai-v1.png",
+      "prompt": "Use case: scientific-educational. Asset type: generic automotive component reference illustration for JARVIS. Create one square 1024x1024 image. Style: realistic high-quality 3D technical illustration with workshop product lighting, sharp external material detail, charcoal neutral seamless background and matte workshop surface, soft contact shadow, silver metal and natural component colours. Center the entire component in a three-quarter view, generous margins, component occupies about 70 percent of frame. This is an illustrative generic design, not a photograph or an OEM diagram. No brand logos, part numbers, compatibility claims, measurements, installation arrows or vehicle context. No extra components. Add a small clean legible bottom caption exactly \"AI-generated illustration\". Subject: A single generic automotive diesel particulate filter (DPF) assembly, oval stainless steel exhaust canister with realistic welded seams, inlet and outlet pipes and two small differential pressure takeoff tubes. Closed housing, no internal cutaway."
+    },
+    {
+      "id": "jarvis-demo-brake-disc-caliper-ai-v1",
+      "component_name": "Brake disc and caliper",
+      "filename": "brake-disc-caliper-ai-v1.png",
+      "prompt": "Use case: scientific-educational. Asset type: generic automotive component reference illustration for JARVIS. Create one square 1024x1024 image. Style: realistic high-quality 3D technical illustration with workshop product lighting, sharp external material detail, charcoal neutral seamless background and matte workshop surface, soft contact shadow, silver metal and natural component colours. Center the entire component in a three-quarter view, generous margins, component occupies about 70 percent of frame. This is an illustrative generic design, not a photograph or an OEM diagram. No brand logos, part numbers, compatibility claims, measurements, installation arrows or vehicle context. No extra components. Add a small clean legible bottom caption exactly \"AI-generated illustration\". Subject: A single generic automotive brake assembly, ventilated cast iron brake disc rotor with central hub bore, realistic friction surface and a grey floating brake caliper straddling its outer edge. No wheel, no vehicle."
+    },
+    {
+      "id": "jarvis-demo-alternator-ai-v1",
+      "component_name": "Alternator",
+      "filename": "alternator-ai-v1.png",
+      "prompt": "Use case: scientific-educational. Asset type: generic automotive component reference illustration for JARVIS. Create one square 1024x1024 image. Style: realistic high-quality 3D technical illustration with workshop product lighting, sharp external material detail, charcoal neutral seamless background and matte workshop surface, soft contact shadow, silver metal and natural component colours. Center the entire component in a three-quarter view, generous margins, component occupies about 70 percent of frame. This is an illustrative generic design, not a photograph or an OEM diagram. No brand logos, part numbers, compatibility claims, measurements, installation arrows or vehicle context. No extra components. Add a small clean legible bottom caption exactly \"AI-generated illustration\". Subject: A single generic automotive alternator, ribbed cast aluminium ventilated housing, plausible copper stator windings visible through openings, front multi-groove belt pulley and rear electrical connector. No other components."
+    }
+  ]
+}

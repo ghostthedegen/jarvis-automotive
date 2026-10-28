@@ -2,7 +2,7 @@ import { BACKEND } from '../config'
 import * as direct from './anthropic'
 import * as bridge from './bridge'
 import type { AskHandlers, Msg } from './anthropic'
-import type { Blade, Panel } from '../store'
+import type { Blade, Panel, ResponseMode } from '../store'
 
 export type { AskHandlers, Msg }
 export type { ConnectionState } from './bridge'
@@ -28,9 +28,11 @@ export async function ask(
   prompt: string,
   history: Msg[],
   handlers: AskHandlers,
-): Promise<{ text: string; tools: string[] }> {
+  mode: ResponseMode = 'auto',
+): Promise<{ text: string; tools: string[]; presenting?: boolean }> {
+  // Fast and Deep are bridge profiles. The direct path keeps its one model.
   return usingBridge
-    ? bridge.ask(prompt, handlers)
+    ? bridge.ask(prompt, handlers, mode)
     : direct.ask([...history, { role: 'user', content: prompt }], handlers)
 }
 
@@ -82,6 +84,27 @@ export function watchCapture(
   fn: (req: bridge.CaptureRequest) => Promise<bridge.CaptureResult>,
 ): void {
   if (usingBridge) bridge.watchCapture(fn)
+}
+
+/**
+ * Pictures beside an automotive answer, requested by the bridge's
+ * `show_visuals`. Bridge-only like the camera; on the direct path the app
+ * falls back to matching components named in the answer text.
+ */
+export function watchVisuals(
+  fn: (request: unknown) => Promise<bridge.VisualsResult>,
+): void {
+  if (usingBridge) bridge.watchVisuals(fn)
+}
+
+/** Opening a site for the user, requested by the bridge's `open_website`. Bridge-only. */
+export function watchOpenLink(fn: (request: unknown) => bridge.OpenLinkResult): void {
+  if (usingBridge) bridge.watchOpenLink(fn)
+}
+
+/** A web service that refused the bridge, so the interface can say which. Bridge-only. */
+export function watchDenied(fn: (d: bridge.Denial) => void): void {
+  if (usingBridge) bridge.watchDenied(fn)
 }
 
 /**

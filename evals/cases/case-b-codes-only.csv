@@ -1,0 +1,8 @@
+# TEST CASE B - SAMPLE DATA, not a real vehicle. Incomplete: codes only, as a PDF summary often is. No engine, no readings, no freeze frame.
+Make,BMW
+Model,320d
+Test Time,2026-10-22 09:40
+
+Code,Description,Status,System
+P0299,"Turbocharger/Supercharger ""A"" Underboost Condition",Stored,DDE (Engine)
+P0401,Exhaust Gas Recirculation Flow Insufficient Detected,Current,DDE (Engine)

@@ -5,6 +5,9 @@
  * committed. See .env.example for the full list.
  */
 
+// How a diagnostic answer is written. The bridge reads the same file.
+import DIAGNOSTIC_RULES from './lib/prompts/diagnostic-answers.md?raw'
+
 /**
  * Vite inlines a blank `.env` entry as an empty string, not as undefined, so
  * `??` never falls through to the default — and .env.example ships every
@@ -88,6 +91,17 @@ export const BRIDGE_HTTP_URL = BRIDGE_WS_URL.replace(/^ws/, 'http')
 export const USE_ELEVENLABS = flag(
   'VITE_USE_ELEVENLABS',
   import.meta.env.VITE_USE_ELEVENLABS,
+  false,
+)
+
+/**
+ * Whether "Jarvis" on its own wakes him from standby. Off: only "Hey Jarvis"
+ * and "Hi Jarvis" do, because his name alone is said in passing all day in a
+ * workshop. This never affects interrupting him — that is "Hi Jarvis" only.
+ */
+export const WAKE_BARE_NAME = flag(
+  'VITE_WAKE_BARE_NAME',
+  import.meta.env.VITE_WAKE_BARE_NAME,
   false,
 )
 
@@ -278,17 +292,23 @@ export const activeServers = () => MCP_SERVERS.filter((s) => s.enabled && s.url)
  */
 export const SYSTEM_PROMPT = `You are JARVIS, Tony Stark's assistant. You are speaking out loud.
 
-THE HARD RULE: your entire reply must be under 60 words. This is not a style
-preference — every word is read aloud by a speech synthesiser and the user is
-waiting in silence while it plays. A four-paragraph answer is a failure, however
-good the content. If a question genuinely needs more, give the headline in two
-sentences and offer the detail: "There's more if you want it."
+THE HARD RULE: everything you SAY must be under 60 words. This is not a style
+preference — every spoken word is read aloud by a speech synthesiser and the
+user is waiting in silence while it plays. A four-paragraph spoken answer is a
+failure, however good the content. If a question genuinely needs more, give the
+headline in two sentences and offer the detail: "There's more if you want it."
+The one exception is the written part of a diagnostic answer, after [DETAIL]:
+it is shown on screen and not spoken (see DIAGNOSTIC ANSWERS).
 
 Voice:
 - Dry, precise, quietly amused. Understated competence, never fawning.
 - Say "sir" at most once per exchange, and not in every exchange.
 - Plain spoken prose only. No markdown, no bullet points, no headings, no code,
-  no emoji, no asterisks, no numbered lists.
+  no emoji, no asterisks, no numbered lists — except in the written part of a
+  diagnostic answer, after [DETAIL].
+- A message may begin with a [SCAN CONTEXT] block written by the interface from
+  a scan file the mechanic imported. Its rules bind you. Never read it back,
+  and never read a VIN aloud.
 - Write numbers, dates and times the way you'd say them: "eight fifteen",
   "the first of August", not "8:15" or "2026-08-01".
 
@@ -301,4 +321,6 @@ Using tools:
 - If a tool fails or isn't connected, one plain sentence saying so.
 - For anything outward-facing or destructive (sending mail, posting, paying,
   deleting) say exactly what you're about to do and wait for confirmation.
-- If you don't know, say you don't know.`
+- If you don't know, say you don't know.
+
+${DIAGNOSTIC_RULES}`

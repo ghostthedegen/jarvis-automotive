@@ -3,9 +3,14 @@
 :root {
   /* The interface cyan. `--accent` is re-declared per phase and per panel;
      this one stays put and is what anything neutral pins itself to. */
-  --interface: #00e5ff;
+  --interface: #3cc6ff;
   --accent: var(--interface);
-  --bg: #01060c;
+  --bg: #020812;
+  /* Where the reactor sits on screen. --reactor-lift must match REACTOR_LIFT in
+     scene/Scene.tsx, and --reactor-r is half of FIT in scene/Core.tsx. */
+  --reactor-lift: 16vh;
+  --reactor-y: calc(50vh - var(--reactor-lift));
+  --reactor-r: calc(min(100vw, 100vh) * 0.18);
   font-family: 'Chakra Petch', system-ui, sans-serif;
   color-scheme: dark;
 }
@@ -21,6 +26,14 @@ body,
   height: 100%;
   background: var(--bg);
   overflow: hidden;
+}
+
+/* A navy bloom behind the reactor so the ground is never flat black. Painted on
+   #root, under the transparent canvas, and still following --bg. */
+#root {
+  background:
+    radial-gradient(ellipse 60% 55% at 50% var(--reactor-y), #071c33 0%, transparent 70%),
+    var(--bg);
 }
 
 /* Faint scanlines + radial falloff so the 3D never sits on flat black. */
@@ -61,123 +74,9 @@ body::after {
   font-size: 11px;
 }
 
-.corner {
-  position: absolute;
-  width: 46px;
-  height: 46px;
-  border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent);
-  opacity: 0.8;
-}
-.corner-tl { top: 26px; left: 26px; border-right: 0; border-bottom: 0; }
-.corner-tr { top: 26px; right: 26px; border-left: 0; border-bottom: 0; }
-.corner-bl { bottom: 26px; left: 26px; border-right: 0; border-top: 0; }
-.corner-br { bottom: 26px; right: 26px; border-left: 0; border-top: 0; }
-
-.hud-top {
-  position: absolute;
-  top: 44px;
-  left: 0;
-  right: 0;
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  padding: 0 92px;
-}
-
-.brand-mark {
-  display: block;
-  font-size: 19px;
-  font-weight: 600;
-  letter-spacing: 0.42em;
-  text-shadow: 0 0 22px color-mix(in srgb, var(--accent) 70%, transparent);
-}
-
-.brand-sub {
-  display: block;
-  margin-top: 5px;
-  font-size: 9px;
-  letter-spacing: 0.22em;
-  opacity: 0.42;
-}
-
-.status {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  font-size: 10px;
-  /* The header is space-between, so with the wordmark hidden the status line
-     would slide to the left edge on its own. Claiming the free space keeps it
-     pinned right whether or not the brand is there — and with both present it
-     changes nothing, since space-between had already used that space up. */
-  margin-left: auto;
-}
-
-.dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--accent);
-  box-shadow: 0 0 12px var(--accent);
-  animation: pulse 1.8s ease-in-out infinite;
-}
-
 @keyframes pulse {
   0%, 100% { opacity: 1; transform: scale(1); }
   50% { opacity: 0.35; transform: scale(0.75); }
-}
-
-/* Side rails */
-
-.rail {
-  position: absolute;
-  top: 50%;
-  transform: translateY(-50%);
-  display: flex;
-  flex-direction: column;
-  gap: 9px;
-  font-size: 10px;
-}
-.rail-left { left: 92px; }
-.rail-right { right: 92px; align-items: flex-end; }
-
-.rail-title {
-  font-size: 8px;
-  opacity: 0.4;
-  letter-spacing: 0.34em;
-  margin-bottom: 4px;
-}
-
-.rail-item {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  opacity: 0.82;
-}
-.rail-item.dim { opacity: 0.3; }
-.rail-item.mono { font-family: 'JetBrains Mono', monospace; letter-spacing: 0.1em; }
-
-.tick {
-  width: 5px;
-  height: 5px;
-  background: var(--accent);
-  transform: rotate(45deg);
-  box-shadow: 0 0 8px var(--accent);
-}
-
-.meter {
-  width: 3px;
-  height: 96px;
-  background: color-mix(in srgb, var(--accent) 16%, transparent);
-  display: flex;
-  align-items: flex-end;
-  margin: 4px 0;
-}
-
-.meter-fill {
-  width: 100%;
-  background: var(--accent);
-  box-shadow: 0 0 12px var(--accent);
-  transition: height 90ms linear;
 }
 
 /* Tool badge */
@@ -191,7 +90,7 @@ body::after {
      The centring (x: -50%) is a framer motion prop in Hud.tsx, not here —
      framer writes `transform` inline on an animated element and would overwrite
      anything declared in CSS. */
-  top: 74px;
+  top: 100px;
   left: 50%;
   display: flex;
   flex-direction: row;
@@ -236,7 +135,6 @@ body::after {
 
 @media (max-width: 1100px) {
   .tool-name { font-size: 12px; letter-spacing: 0.18em; max-width: 60vw; }
-  .tool-badge { top: 60px; }
 }
 
 .spinner {
@@ -252,82 +150,23 @@ body::after {
   to { transform: rotate(360deg); }
 }
 
-/* Conversation log */
-
-.log {
-  position: absolute;
-  left: 50%;
-  bottom: 132px;
-  transform: translateX(-50%);
-  width: min(760px, 68vw);
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  text-transform: none;
-  letter-spacing: 0.01em;
-}
-
-.log-line {
-  display: flex;
-  gap: 14px;
-  align-items: baseline;
-  font-size: 14px;
-  line-height: 1.55;
-}
-
-.log-who {
-  flex: 0 0 54px;
-  font-size: 8px;
-  letter-spacing: 0.26em;
-  text-transform: uppercase;
-  opacity: 0.45;
-  padding-top: 3px;
-}
-
-.log-user .log-text { opacity: 0.52; }
-.log-jarvis .log-text {
-  color: #eaf9ff;
-  text-shadow: 0 0 26px color-mix(in srgb, var(--accent) 45%, transparent);
-}
-
-/* Live partial transcript while listening */
-
-.caption {
-  position: absolute;
-  left: 50%;
-  bottom: 88px;
-  transform: translateX(-50%);
-  font-size: 16px;
-  text-transform: none;
-  letter-spacing: 0.02em;
-  color: #fff;
-  opacity: 0.85;
-  max-width: 66vw;
-  text-align: center;
-}
-
 .error {
   position: absolute;
   left: 50%;
-  bottom: 52px;
+  top: 100px;
   transform: translateX(-50%);
-  color: #ff6b6b;
-  font-size: 10px;
+  z-index: 6;
+  padding: 8px 14px;
+  border: 1px solid rgba(255, 107, 107, 0.4);
+  border-radius: 8px;
+  background: rgba(40, 6, 10, 0.72);
+  backdrop-filter: blur(8px);
+  color: #ff8a8a;
+  font-size: 12px;
   text-transform: none;
-  letter-spacing: 0.04em;
-  max-width: 70vw;
+  letter-spacing: 0.02em;
+  max-width: min(70vw, 720px);
   text-align: center;
-}
-
-.hud-bottom {
-  position: absolute;
-  bottom: 44px;
-  left: 0;
-  right: 0;
-  text-align: center;
-  font-size: 9px;
-  opacity: 0.38;
-  letter-spacing: 0.2em;
 }
 
 kbd {
@@ -769,32 +608,6 @@ kbd {
   .panels-left { left: 40px; width: 260px; top: 32%; }
 }
 
-/* ------------------------------------------------------------ suggestions */
-
-.suggest {
-  position: absolute;
-  left: 50%;
-  bottom: 96px;
-  transform: translateX(-50%);
-  display: flex;
-  align-items: baseline;
-  gap: 14px;
-  white-space: nowrap;
-}
-
-.suggest-lead {
-  font-size: 8px;
-  letter-spacing: 0.34em;
-  opacity: 0.3;
-}
-
-.suggest-text {
-  font-size: 13px;
-  letter-spacing: 0.03em;
-  text-transform: none;
-  opacity: 0.45;
-}
-
 /* --------------------------------------------------------------- ignition */
 
 .ignition {
@@ -1003,13 +816,6 @@ kbd {
   stroke-linejoin: round;
   stroke-linecap: round;
   opacity: var(--glow);
-}
-
-@media (max-width: 900px) {
-  .hud-top { padding: 0 46px; }
-  .rail-left { left: 30px; }
-  .rail-right { right: 30px; }
-  .log { width: 84vw; }
 }
 
 /* ---------------------------------------------------------------------------
@@ -1895,4 +1701,1435 @@ kbd {
   object-fit: cover;
   transform: scaleX(-1);
   background: #000;
+}
+
+/* ---------------------------------------------------------------------------
+   Workshop console (JARVIS Automotive)
+
+   The fixed layout from design/jarvis-automotive-ui-mockup.png: Shell.tsx is
+   the frame around the reactor, InputDeck.tsx the conversation under it. Glass
+   panels over the 3D scene at z 3, under the HUD overlay (z 4) so blades, the
+   tool readout and effects always paint on top.
+
+   Unlike the HUD above, this is sentence case and readable at arm's length —
+   it is a tool used across a workshop bay, not a film prop.
+   --------------------------------------------------------------------------- */
+
+:root {
+  --ax-text: #dcecff;
+  --ax-dim: #8199b4;
+  --ax-faint: #4d6580;
+  --ax-line: rgba(84, 168, 255, 0.2);
+  --ax-line-hot: rgba(110, 196, 255, 0.55);
+  --ax-glass: linear-gradient(180deg, rgba(12, 30, 54, 0.66), rgba(4, 12, 24, 0.66));
+  --ax-ok: #3fe07f;
+  --ax-warn: #ffb547;
+  --ax-off: #4b5d72;
+  --ax-pad: 16px;
+  --ax-top-h: 84px;
+  --ax-nav-w: 200px;
+  --ax-status-w: 236px;
+  --ax-right-w: 340px;
+  /* Left edge of the status panel, and of the conversation below it. */
+  --ax-col2: calc(var(--ax-pad) + var(--ax-nav-w) + 22px);
+}
+
+.ax,
+.ax-deck {
+  color: var(--ax-text);
+  font-size: 14px;
+  letter-spacing: 0.01em;
+}
+
+.ax {
+  position: fixed;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+  transition: opacity 900ms ease;
+}
+/* Behind the ignition and boot screens anyway; held dark so the reveal when
+   boot hands over is a fade rather than a cut. */
+.ax-cold { opacity: 0; }
+
+.ax-top,
+.ax-nav,
+.ax-status,
+.ax-right { pointer-events: auto; }
+
+.ax-icon { flex: none; display: block; }
+
+/* -- shared parts --------------------------------------------------------- */
+
+.ax-panel {
+  background: var(--ax-glass);
+  border: 1px solid var(--ax-line);
+  border-radius: 12px;
+  backdrop-filter: blur(12px) saturate(1.2);
+  box-shadow:
+    inset 0 1px 0 rgba(150, 215, 255, 0.08),
+    0 18px 40px rgba(0, 0, 0, 0.35),
+    0 0 26px color-mix(in srgb, var(--accent) 7%, transparent);
+}
+
+.ax-h {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: #cfe5ff;
+}
+
+.ax-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 18px 12px;
+  border-bottom: 1px solid var(--ax-line);
+}
+
+.ax-link {
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  font-size: 13px;
+  color: var(--accent);
+  cursor: pointer;
+}
+.ax-link[aria-disabled='true'] { opacity: 0.4; cursor: default; }
+
+.ax-icon-btn {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #b7d6f3;
+  cursor: pointer;
+  transition: color 160ms, border-color 160ms, background 160ms, box-shadow 160ms;
+}
+.ax-icon-btn.sm { width: 32px; height: 32px; border-color: var(--ax-line); border-radius: 8px; }
+.ax-icon-btn:hover:not(:disabled),
+.ax-icon-btn:focus-visible {
+  color: #fff;
+  border-color: var(--ax-line-hot);
+  outline: none;
+}
+.ax-icon-btn.on {
+  color: #fff;
+  border-color: var(--ax-line-hot);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  box-shadow: 0 0 16px color-mix(in srgb, var(--accent) 35%, transparent);
+}
+.ax-icon-btn:disabled { opacity: 0.3; cursor: default; }
+
+/* Status lights. A ring with a lit core, coloured by level. */
+.ax-sys-dot {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--lvl, currentColor);
+  box-shadow: 0 0 10px var(--lvl, currentColor);
+}
+.ax-ok   { --lvl: var(--ax-ok); }
+.ax-busy { --lvl: var(--accent); }
+.ax-warn { --lvl: var(--ax-warn); }
+.ax-off  { --lvl: var(--ax-off); }
+.ax-busy > .ax-sys-dot { animation: pulse 1.6s ease-in-out infinite; }
+
+/* -- top bar -------------------------------------------------------------- */
+
+.ax-top {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: var(--ax-top-h);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 28px 0 46px;
+  background: linear-gradient(180deg, rgba(3, 10, 20, 0.85), rgba(3, 10, 20, 0));
+}
+.ax-top::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 1px;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    var(--ax-line) 12%,
+    color-mix(in srgb, var(--accent) 55%, transparent) 50%,
+    var(--ax-line) 88%,
+    transparent
+  );
+}
+
+.ax-brand { display: flex; flex-direction: column; line-height: 1; }
+.ax-brand-mark {
+  font-size: 30px;
+  font-weight: 300;
+  letter-spacing: 0.42em;
+  color: #eef8ff;
+  text-shadow: 0 0 22px color-mix(in srgb, var(--accent) 60%, transparent);
+}
+.ax-brand-sub {
+  margin-top: 8px;
+  padding-left: 4.4em;
+  font-size: 11px;
+  letter-spacing: 0.5em;
+  text-transform: uppercase;
+  color: #b9d9f5;
+}
+
+/* The tab strip hangs from the top edge on a trapezoid of glass, the way the
+   mockup frames it. */
+.ax-tabs {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  transform: translateX(-50%);
+  height: 70px;
+  display: flex;
+  align-items: center;
+  padding: 0 64px;
+  background: linear-gradient(180deg, rgba(10, 28, 50, 0.7), rgba(6, 18, 34, 0.55));
+  clip-path: polygon(0 0, 100% 0, calc(100% - 44px) 100%, 44px 100%);
+}
+.ax-tabs::after {
+  content: '';
+  position: absolute;
+  left: 44px;
+  right: 44px;
+  bottom: 0;
+  height: 1px;
+  background: color-mix(in srgb, var(--accent) 60%, transparent);
+}
+.ax-tab-wrap { display: flex; align-items: center; }
+.ax-tab-sep {
+  width: 4px;
+  height: 4px;
+  margin: 0 22px;
+  border-radius: 50%;
+  background: var(--accent);
+  opacity: 0.7;
+}
+.ax-tab {
+  position: relative;
+  padding: 10px 2px;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  color: #a9c4de;
+  cursor: default;
+}
+.ax-tab.on { color: var(--accent); }
+.ax-tab.on::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -4px;
+  height: 2px;
+  background: var(--accent);
+  box-shadow: 0 0 12px var(--accent);
+}
+.ax-tab[aria-disabled='true'] { opacity: 0.75; }
+
+.ax-top-right { display: flex; align-items: center; gap: 10px; }
+.ax-online {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-right: 14px;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.ax-online > .ax-sys-dot { color: var(--lvl); }
+
+/* -- side nav ------------------------------------------------------------- */
+
+.ax-nav {
+  position: absolute;
+  top: calc(var(--ax-top-h) + 22px);
+  left: var(--ax-pad);
+  width: var(--ax-nav-w);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ax-nav-item {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  height: 50px;
+  padding: 0 18px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: none;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #6fc0ff;
+  cursor: pointer;
+  text-align: left;
+  transition: background 160ms, border-color 160ms, color 160ms;
+}
+.ax-nav-item:hover:not([aria-disabled='true']),
+.ax-nav-item:focus-visible {
+  background: rgba(40, 110, 190, 0.12);
+  outline: none;
+}
+.ax-nav-item.on {
+  color: #e9f6ff;
+  border-color: var(--ax-line-hot);
+  background: linear-gradient(90deg, rgba(40, 130, 230, 0.32), rgba(20, 70, 140, 0.12));
+  box-shadow:
+    inset 3px 0 0 var(--accent),
+    0 0 22px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+.ax-nav-item.on .ax-icon { color: var(--accent); }
+.ax-nav-item[aria-disabled='true'] { cursor: default; opacity: 0.55; }
+
+/* -- clock + car ---------------------------------------------------------- */
+
+.ax-car {
+  position: absolute;
+  left: 6px;
+  bottom: 168px;
+  width: 236px;
+  opacity: 0.9;
+  filter: drop-shadow(0 0 14px color-mix(in srgb, var(--accent) 22%, transparent));
+}
+.ax-car-body { stroke: color-mix(in srgb, var(--accent) 45%, transparent); stroke-width: 1; }
+.ax-car-line { fill: none; stroke: color-mix(in srgb, var(--accent) 55%, transparent); stroke-width: 1.2; }
+.ax-car-line.dim { opacity: 0.45; }
+.ax-car-lamp {
+  fill: #dff8ff;
+  stroke: var(--accent);
+  filter: drop-shadow(0 0 6px var(--accent)) drop-shadow(0 0 14px var(--accent));
+}
+.ax-car-tyre { fill: #02060c; stroke: rgba(80, 140, 200, 0.3); }
+
+.ax-clock {
+  position: absolute;
+  left: calc(var(--ax-pad) + 18px);
+  bottom: 40px;
+  line-height: 1.1;
+}
+.ax-clock-date { font-size: 13px; letter-spacing: 0.08em; color: #b9d0e6; }
+.ax-clock-time {
+  margin: 6px 0 8px;
+  font-size: 38px;
+  font-weight: 300;
+  letter-spacing: 0.04em;
+  color: #eef8ff;
+  font-variant-numeric: tabular-nums;
+}
+.ax-clock-state { font-size: 13px; letter-spacing: 0.1em; color: #b9d0e6; }
+
+/* -- system status -------------------------------------------------------- */
+
+.ax-status {
+  position: absolute;
+  top: calc(var(--ax-top-h) + 36px);
+  left: var(--ax-col2);
+  width: var(--ax-status-w);
+  padding-bottom: 6px;
+}
+.ax-status > .ax-h {
+  padding: 18px 18px 14px;
+  border-bottom: 1px solid var(--ax-line);
+}
+.ax-sys-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 9px 18px;
+}
+.ax-sys-row + .ax-sys-row { border-top: 1px solid rgba(84, 168, 255, 0.08); }
+/* In the panel the light sits inside a ring, like the mockup's status lamps. */
+.ax-sys-row > .ax-sys-dot {
+  width: 20px;
+  height: 20px;
+  color: var(--lvl);
+  background: radial-gradient(circle, var(--lvl) 0 4px, transparent 5px);
+  border: 2px solid color-mix(in srgb, var(--lvl) 55%, transparent);
+  box-shadow: 0 0 10px color-mix(in srgb, var(--lvl) 45%, transparent);
+}
+.ax-sys-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.ax-sys-label { font-size: 14px; color: #e6f2ff; }
+.ax-sys-state { font-size: 13px; color: var(--ax-dim); }
+.ax-sys-row.ax-warn .ax-sys-state { color: var(--ax-warn); }
+
+/* -- reactor labels ------------------------------------------------------- */
+
+.ax-reactor-mark {
+  position: absolute;
+  left: 50%;
+  top: var(--reactor-y);
+  transform: translate(-50%, -50%);
+  padding-left: 0.32em;
+  font-size: calc(var(--reactor-r) * 0.17);
+  font-weight: 300;
+  letter-spacing: 0.32em;
+  color: #f2fbff;
+  text-shadow:
+    0 0 12px color-mix(in srgb, var(--accent) 90%, transparent),
+    0 0 32px var(--accent);
+  pointer-events: none;
+}
+
+.ax-reactor-tags {
+  position: absolute;
+  left: calc(50% + var(--reactor-r) * 0.98);
+  top: calc(var(--reactor-y) + 4px);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: color-mix(in srgb, var(--accent) 75%, #fff);
+  pointer-events: none;
+}
+.ax-reactor-tags li { display: flex; align-items: center; gap: 12px; }
+.ax-reactor-tags li::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--lvl);
+  box-shadow: 0 0 8px var(--lvl);
+}
+.ax-reactor-tags li.ax-off { opacity: 0.6; }
+
+/* -- right column --------------------------------------------------------- */
+
+.ax-right {
+  position: absolute;
+  top: calc(var(--ax-top-h) + 22px);
+  right: var(--ax-pad);
+  bottom: var(--ax-pad);
+  width: var(--ax-right-w);
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+.ax-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 26px 20px 28px;
+  text-align: center;
+  color: var(--ax-dim);
+}
+.ax-empty .ax-icon { color: var(--accent); opacity: 0.6; margin-bottom: 4px; }
+.ax-empty p { margin: 0; font-size: 14px; color: #cfe1f3; }
+.ax-empty span { font-size: 12px; }
+
+.ax-tool-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+  padding: 14px;
+}
+.ax-tool {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  min-height: 124px;
+  padding: 18px 6px 14px;
+  border: 1px solid var(--ax-line);
+  border-radius: 10px;
+  background: rgba(8, 22, 40, 0.55);
+  font: inherit;
+  color: var(--ax-text);
+  cursor: pointer;
+  transition: border-color 180ms, box-shadow 180ms, transform 180ms, background 180ms;
+}
+.ax-tool .ax-icon { color: #4fb6ff; margin-bottom: 10px; filter: drop-shadow(0 0 6px color-mix(in srgb, currentColor 60%, transparent)); }
+.ax-tone-amber .ax-icon { color: #ff8a3c; }
+.ax-tone-green .ax-icon { color: #3fe07f; }
+.ax-tool-title { font-size: 12px; line-height: 1.2; text-align: center; }
+.ax-tool-sub { font-size: 12px; color: var(--ax-dim); }
+.ax-tool:hover:not([aria-disabled='true']),
+.ax-tool:focus-visible {
+  outline: none;
+  border-color: var(--ax-line-hot);
+  background: rgba(20, 54, 92, 0.5);
+  box-shadow: 0 0 18px color-mix(in srgb, var(--accent) 22%, transparent);
+  transform: translateY(-2px);
+}
+.ax-tool[aria-disabled='true'] { cursor: default; opacity: 0.45; }
+
+/* -- conversation deck ---------------------------------------------------- */
+
+.ax-deck {
+  position: fixed;
+  z-index: 3;
+  left: calc(var(--ax-col2) + 50px);
+  right: calc(var(--ax-pad) + var(--ax-right-w) + 30px);
+  bottom: 12px;
+  max-width: 920px;
+  /* Never taller than the space under the reactor. A long exchange scrolls
+     inside the card rather than pushing it up over the ring and the status
+     panel. */
+  /* ...but never so short the log is a sliver: on a short or narrow window
+     that leaves almost nothing, and an unreadable answer is worse than one
+     that grazes the ring. */
+  max-height: max(
+    min(420px, calc(100vh - var(--ax-top-h) - 24px)),
+    calc(100vh - var(--reactor-y) - var(--reactor-r) - 4px)
+  );
+  margin-inline: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  animation: axRise 700ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+@keyframes axRise {
+  from { opacity: 0; transform: translateY(24px); }
+}
+
+.ax-convo {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 0 1 auto;
+  min-height: 0;
+  padding: 16px 20px 18px;
+}
+.ax-deck > :not(.ax-convo) { flex: none; }
+.ax-convo-head { display: flex; align-items: center; gap: 16px; }
+.ax-avatar {
+  flex: none;
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  background:
+    radial-gradient(circle, #e9f9ff 0 2px, transparent 3px),
+    radial-gradient(circle, color-mix(in srgb, var(--accent) 50%, transparent) 0 9px, transparent 12px),
+    radial-gradient(circle, transparent 15px, var(--accent) 16px 17px, transparent 18px);
+  box-shadow: 0 0 18px color-mix(in srgb, var(--accent) 45%, transparent);
+}
+.ax-avatar.live { animation: pulse 1.6s ease-in-out infinite; }
+.ax-convo-who { display: flex; flex-direction: column; gap: 4px; }
+.ax-convo-name { font-size: 19px; letter-spacing: 0.16em; color: #f0f8ff; }
+.ax-convo-state { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--lvl); }
+.ax-convo-state > .ax-sys-dot { width: 8px; height: 8px; }
+.ax-convo-acts { display: flex; gap: 8px; margin-left: auto; }
+
+.ax-log {
+  flex: 1 1 auto;
+  min-height: 48px;
+  max-height: max(260px, 30vh);
+  margin-top: 12px;
+  padding: 2px 6px 2px 58px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  /* The log decides its own position (InputDeck's follow logic). Chrome's
+     scroll anchoring would also move it, chasing the reflow of text that is
+     still decoding, and drag a reader who scrolled up somewhere else. */
+  overflow-anchor: none;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(84, 168, 255, 0.3) transparent;
+}
+/* The log's content, in one box so its growth can be observed (InputDeck). */
+.ax-log-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.ax-msg {
+  /* A flex child shrinks only as far as its content allows unless told
+     otherwise, and a long unbroken token (a VIN, a URL) then pushed the
+     bubble wider than the log. */
+  flex: none;
+  min-width: 0;
+  max-width: 88%;
+  padding: 11px 16px;
+  border-radius: 10px;
+  font-size: 15px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ax-msg p { margin: 0; }
+.ax-msg p + p { margin-top: 6px; }
+.ax-msg-jarvis {
+  align-self: flex-start;
+  background: rgba(22, 40, 62, 0.72);
+  border: 1px solid rgba(84, 168, 255, 0.12);
+  color: #eef6ff;
+}
+.ax-msg-user {
+  align-self: flex-end;
+  background: color-mix(in srgb, var(--accent) 16%, rgba(6, 18, 34, 0.7));
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
+  color: #d9eeff;
+}
+.ax-msg-pending { opacity: 0.6; font-style: italic; }
+.ax-dim { color: #bcd0e4; }
+
+/* -- links and refusals beside an answer (ui/WebNotes.tsx) --------------- */
+
+.ax-web {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 10px;
+  white-space: normal;
+}
+.ax-web-link {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 7px 10px;
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
+  border-radius: 8px;
+  background: rgba(4, 12, 24, 0.6);
+  color: #eef6ff;
+  text-decoration: none;
+}
+.ax-web-link:hover,
+.ax-web-link:focus-visible {
+  border-color: var(--accent);
+  outline: none;
+}
+.ax-web-label { font-weight: 600; overflow-wrap: anywhere; }
+.ax-web-state { font-size: 12px; color: #bcd0e4; }
+.ax-web-denied {
+  padding: 7px 10px;
+  border: 1px solid rgba(255, 170, 64, 0.45);
+  border-radius: 8px;
+  background: rgba(60, 34, 4, 0.5);
+  color: #ffe2b8;
+  font-size: 13px;
+}
+
+/* -- pictures beside an answer (ui/Visuals.tsx) -------------------------- */
+
+.ax-vis {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px;
+  margin-top: 10px;
+  white-space: normal;
+}
+.ax-vis-card {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 116px;
+  padding: 5px 5px 7px;
+  border: 1px solid var(--ax-line);
+  border-radius: 8px;
+  background: rgba(4, 12, 24, 0.6);
+  color: var(--ax-text);
+  font: inherit;
+  text-align: left;
+  cursor: zoom-in;
+  transition: border-color 160ms ease, transform 160ms ease;
+}
+button.ax-vis-card:hover,
+button.ax-vis-card:focus-visible {
+  border-color: var(--ax-line-hot);
+  transform: translateY(-1px);
+  outline: none;
+}
+.ax-vis-verified { border-color: color-mix(in srgb, var(--ax-ok) 55%, transparent); }
+.ax-vis-img {
+  position: relative;
+  display: grid;
+  place-items: center;
+  height: 72px;
+  border-radius: 5px;
+  background: #05090f;
+  overflow: hidden;
+  color: var(--ax-faint);
+}
+.ax-vis-img img { width: 100%; height: 100%; object-fit: contain; }
+.ax-vis-ai {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: rgba(255, 181, 71, 0.9);
+  color: #1a1000;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+.ax-vis-name {
+  font-size: 12px;
+  line-height: 1.25;
+  color: #eef6ff;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+.ax-vis-type { font-size: 10.5px; line-height: 1.2; color: var(--ax-dim); letter-spacing: 0.02em; }
+.ax-vis-closest { color: var(--ax-warn); }
+.ax-vis-missing { cursor: default; border-style: dashed; opacity: 0.75; }
+.ax-vis-origin { flex-basis: 100%; font-size: 10.5px; color: var(--ax-faint); }
+
+.ax-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: grid;
+  place-items: center;
+  padding: max(16px, env(safe-area-inset-top, 0px)) 16px max(16px, env(safe-area-inset-bottom, 0px));
+  background: rgba(1, 5, 12, 0.82);
+  backdrop-filter: blur(6px);
+  color: var(--ax-text);
+  font-size: 14px;
+}
+.ax-lb-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 320px;
+  gap: 16px;
+  width: min(1240px, 100%);
+  height: min(820px, 100%);
+}
+.ax-lb-frame {
+  position: relative;
+  overflow: hidden;
+  border: 1px solid var(--ax-line);
+  border-radius: 12px;
+  background: #03070d;
+  cursor: zoom-in;
+  touch-action: none;
+}
+.ax-lb-frame.zoomed { cursor: grab; }
+.ax-lb-frame.zoomed:active { cursor: grabbing; }
+.ax-lb-frame img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  transform-origin: center;
+  user-select: none;
+  transition: transform 60ms linear;
+}
+.ax-lb-badge {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  background: rgba(255, 181, 71, 0.92);
+  color: #1a1000;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.ax-lb-info {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px 18px;
+  overflow-y: auto;
+  border: 1px solid var(--ax-line);
+  border-radius: 12px;
+  background: var(--ax-glass);
+}
+.ax-lb-info p { margin: 0; line-height: 1.5; }
+.ax-lb-desc { color: #eef6ff; }
+.ax-lb-notes {
+  margin: 0;
+  padding: 8px 10px 8px 26px;
+  border-left: 2px solid var(--ax-warn);
+  background: rgba(255, 181, 71, 0.07);
+  color: #ffd9a0;
+  line-height: 1.45;
+}
+.ax-lb-meta { display: grid; grid-template-columns: auto 1fr; gap: 6px 12px; margin: 0; font-size: 13px; }
+.ax-lb-meta dt { color: var(--ax-dim); }
+.ax-lb-meta dd { margin: 0; }
+.ax-lb-ctrl { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: auto; }
+.ax-lb-zoom { min-width: 3.5em; text-align: center; font-variant-numeric: tabular-nums; color: var(--ax-dim); }
+.ax-lb-nav { display: flex; align-items: center; gap: 8px; margin-left: auto; font-variant-numeric: tabular-nums; }
+
+@media (max-width: 860px) {
+  .ax-lb-body { grid-template-columns: 1fr; grid-template-rows: minmax(240px, 1fr) auto; }
+  .ax-lb-info { max-height: 42vh; }
+}
+
+.ax-typing { display: flex; gap: 6px; padding: 14px 16px; }
+.ax-typing i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: axDot 1s ease-in-out infinite;
+}
+.ax-typing i:nth-child(2) { animation-delay: 0.15s; }
+.ax-typing i:nth-child(3) { animation-delay: 0.3s; }
+@keyframes axDot {
+  0%, 100% { opacity: 0.25; transform: translateY(0); }
+  50% { opacity: 1; transform: translateY(-3px); }
+}
+
+/* One row, always. Wrapping to a second row stole the height the transcript
+   needs on a laptop; a narrow window scrolls the chips sideways instead. */
+.ax-chips {
+  display: flex;
+  justify-content: safe center;
+  gap: 10px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.ax-chip { flex: none; }
+.ax-chip {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px 10px 16px;
+  border: 1px solid var(--ax-line);
+  border-radius: 999px;
+  background: rgba(6, 18, 34, 0.7);
+  backdrop-filter: blur(8px);
+  font: inherit;
+  font-size: 13px;
+  color: var(--ax-text);
+  cursor: pointer;
+  transition: border-color 160ms, box-shadow 160ms, background 160ms;
+}
+.ax-chip:hover,
+.ax-chip:focus-visible {
+  outline: none;
+  border-color: var(--ax-line-hot);
+  background: rgba(16, 44, 78, 0.75);
+  box-shadow: 0 0 16px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+.ax-composer {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 74px;
+  padding: 0 10px 0 6px;
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
+  border-radius: 40px;
+  background: linear-gradient(180deg, rgba(12, 32, 58, 0.78), rgba(4, 14, 28, 0.78));
+  backdrop-filter: blur(12px);
+  box-shadow:
+    0 0 30px color-mix(in srgb, var(--accent) 16%, transparent),
+    inset 0 1px 0 rgba(150, 215, 255, 0.1);
+}
+.ax-composer:focus-within { border-color: color-mix(in srgb, var(--accent) 75%, transparent); }
+
+.ax-mic {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 64px;
+  height: 64px;
+  border-radius: 50%;
+  border: 2px solid var(--accent);
+  background: radial-gradient(circle at 50% 40%, rgba(40, 120, 200, 0.45), rgba(4, 16, 32, 0.95) 70%);
+  color: #eaf8ff;
+  cursor: pointer;
+  box-shadow:
+    0 0 18px color-mix(in srgb, var(--accent) 60%, transparent),
+    inset 0 0 14px color-mix(in srgb, var(--accent) 40%, transparent);
+  transition: box-shadow 200ms, transform 200ms;
+}
+.ax-mic:hover,
+.ax-mic:focus-visible { outline: none; transform: scale(1.04); }
+/* Listening: the ring breathes outward so it reads from across the bay. */
+.ax-mic.on { animation: axMic 1.4s ease-out infinite; }
+@keyframes axMic {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 55%, transparent), 0 0 22px var(--accent); }
+  100% { box-shadow: 0 0 0 16px transparent, 0 0 22px var(--accent); }
+}
+
+.ax-input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0 14px;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-size: 16px;
+  color: #f0f8ff;
+  outline: none;
+}
+.ax-input::placeholder { color: #7f97b2; }
+
+.ax-send {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 54px;
+  height: 54px;
+  border-radius: 50%;
+  border: 1px solid var(--ax-line-hot);
+  background: rgba(50, 120, 200, 0.35);
+  color: #eaf6ff;
+  cursor: pointer;
+  transition: background 160ms, box-shadow 160ms, opacity 160ms;
+}
+.ax-send:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 45%, transparent);
+  box-shadow: 0 0 18px color-mix(in srgb, var(--accent) 40%, transparent);
+}
+.ax-send:disabled { opacity: 0.45; cursor: default; }
+
+.ax-modes {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px 22px;
+}
+.ax-mode-pair { display: flex; gap: 10px; }
+.ax-mode {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 7px 14px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: none;
+  font: inherit;
+  font-size: 13px;
+  color: #d4e6f8;
+  text-align: left;
+  cursor: pointer;
+}
+.ax-mode small { display: block; margin-top: 2px; font-size: 12px; color: var(--ax-dim); }
+.ax-mode.static { cursor: default; }
+.ax-mode .ax-icon { color: #b7d3ee; }
+.ax-mode-radio {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 2px solid var(--ax-faint);
+}
+.ax-mode.on {
+  border-color: var(--ax-line-hot);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+  box-shadow: 0 0 16px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+.ax-mode.on .ax-mode-radio {
+  border-color: var(--accent);
+  background: radial-gradient(circle, var(--accent) 0 4px, transparent 5px);
+}
+.ax-mode:not(.on):not(.static):hover { border-color: var(--ax-line); }
+
+.ax-timeout {
+  gap: 16px;
+  padding-left: 22px;
+  border-left: 1px solid var(--ax-line);
+  border-radius: 0;
+}
+.ax-timeout select {
+  padding: 4px 6px;
+  border: 1px solid var(--ax-line);
+  border-radius: 6px;
+  background: #06142a;
+  font: inherit;
+  font-size: 13px;
+  color: var(--ax-text);
+  cursor: pointer;
+}
+
+.ax-tune {
+  padding-bottom: 14px;
+  border: 1px solid var(--ax-line);
+  border-radius: 12px;
+  background: var(--ax-glass);
+  backdrop-filter: blur(12px);
+}
+.ax-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 18px 0;
+  font-size: 13px;
+}
+.ax-field b { color: var(--accent); font-weight: 600; margin-left: 6px; }
+.ax-field small { color: var(--ax-dim); font-size: 12px; }
+.ax-field input[type='range'] { width: 100%; accent-color: var(--accent); }
+.ax-tune > .ax-link { margin: 14px 18px 0; }
+
+/* -- floor ---------------------------------------------------------------- */
+
+/* The lit platform the mockup stands everything on: a bright ellipse at the
+   bottom edge, under the conversation. */
+.ax-floor {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 34vh;
+  background:
+    radial-gradient(ellipse 40% 22% at 50% 102%, color-mix(in srgb, var(--accent) 55%, transparent), transparent 70%),
+    radial-gradient(ellipse 75% 45% at 50% 110%, rgba(30, 110, 200, 0.26), transparent 75%);
+  pointer-events: none;
+}
+
+/* -- smaller screens ------------------------------------------------------ */
+
+/* Short windows: the car goes first, it is the only purely decorative piece. */
+@media (max-height: 860px) {
+  .ax-car { display: none; }
+}
+
+/* A 768px laptop has no room for two-line status rows above the conversation:
+   each row folds onto one line so the panel ends before the card begins. */
+@media (max-height: 900px) {
+  .ax-status { top: calc(var(--ax-top-h) + 22px); }
+  .ax-status > .ax-h { padding: 14px 16px 10px; }
+  .ax-sys-row { gap: 10px; padding: 7px 16px; }
+  .ax-sys-row > .ax-sys-dot { width: 16px; height: 16px; background: radial-gradient(circle, var(--lvl) 0 3px, transparent 4px); }
+  .ax-sys-text { flex: 1; flex-direction: row; align-items: baseline; justify-content: space-between; gap: 8px; }
+  .ax-sys-label { font-size: 13px; white-space: nowrap; }
+  .ax-sys-state { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ax-convo { padding: 12px 18px 14px; }
+  .ax-convo-head .ax-avatar { width: 34px; height: 34px; }
+  .ax-deck { gap: 10px; }
+  .ax-composer { height: 64px; }
+  .ax-mic { width: 54px; height: 54px; }
+  .ax-send { width: 46px; height: 46px; }
+}
+
+@media (max-width: 1440px) {
+  :root { --ax-nav-w: 180px; --ax-right-w: 310px; }
+  .ax-reactor-tags { display: none; }
+  .ax-tabs { padding: 0 54px; }
+  .ax-tab-sep { margin: 0 14px; }
+  .ax-chip { gap: 8px; padding: 8px 10px 8px 13px; font-size: 12px; }
+  .ax-chips { gap: 8px; }
+  .ax-modes { gap: 8px 12px; }
+  .ax-mode { padding: 6px 10px; gap: 10px; }
+  .ax-timeout { gap: 10px; padding-left: 14px; }
+  .ax-wide { display: none; }
+}
+
+@media (max-width: 1220px) {
+  .ax-status { display: none; }
+  .ax-deck { left: calc(var(--ax-pad) + var(--ax-nav-w) + 20px); }
+  .ax-tab:not(.on) { display: none; }
+  .ax-tab-sep { display: none; }
+}
+
+@media (max-width: 980px) {
+  :root { --ax-nav-w: 64px; }
+  .ax-right { display: none; }
+  .ax-nav-item span { display: none; }
+  .ax-nav-item { justify-content: center; padding: 0; }
+  .ax-clock { display: none; }
+  .ax-deck { right: var(--ax-pad); }
+  .ax-tabs { display: none; }
+}
+
+@media (max-width: 640px) {
+  .ax-nav { display: none; }
+  .ax-deck { left: var(--ax-pad); }
+  .ax-log { padding-left: 6px; }
+  .ax-msg { max-width: 96%; }
+  .ax-brand-mark { font-size: 22px; }
+  .ax-online { display: none; }
+  .ax-timeout { border-left: 0; padding-left: 14px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ax-deck,
+  .ax-avatar.live,
+  .ax-mic.on,
+  .ax-busy > .ax-sys-dot,
+  .ax-typing i { animation: none; }
+  .ax { transition: none; }
+}
+
+/* ---------------------------------------------------------------------------
+   Vehicle diagnostics workspace (ScanWorkspace.tsx)
+
+   Sits between the status panel and the right column, over the reactor, and
+   stops above a compacted conversation deck — the scan and the conversation
+   about it are meant to be on screen together.
+   --------------------------------------------------------------------------- */
+
+:root { --sw-deck-h: 40vh; }
+
+.sw {
+  position: fixed;
+  z-index: 3;
+  top: calc(var(--ax-top-h) + 22px);
+  left: calc(var(--ax-col2) + var(--ax-status-w) + 20px);
+  right: calc(var(--ax-pad) + var(--ax-right-w) + 30px);
+  bottom: calc(var(--sw-deck-h) + 24px);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  color: var(--ax-text);
+  font-size: 13px;
+  pointer-events: auto;
+  animation: axRise 400ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+.sw-drag { border-color: var(--accent); box-shadow: 0 0 40px color-mix(in srgb, var(--accent) 35%, transparent); }
+
+.ax-deck.ax-deck-scan { max-height: var(--sw-deck-h); }
+
+.sw-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 14px 16px 10px;
+  border-bottom: 1px solid var(--ax-line);
+}
+.sw-title { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.sw-sub { color: var(--ax-dim); font-size: 12px; overflow: hidden; text-overflow: ellipsis; }
+.sw-acts { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+
+.sw-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  border: 1px solid var(--ax-line-hot);
+  border-radius: 8px;
+  background: rgba(8, 22, 40, 0.6);
+  color: var(--ax-text);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.sw-btn:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 18%, transparent); }
+.sw-btn:disabled { opacity: 0.4; cursor: default; }
+.sw-primary { border-color: var(--accent); box-shadow: 0 0 14px color-mix(in srgb, var(--accent) 30%, transparent); }
+.ax-link:disabled { opacity: 0.4; cursor: default; }
+
+.sw-tabs { display: flex; gap: 4px; padding: 8px 12px 0; border-bottom: 1px solid var(--ax-line); flex-wrap: wrap; }
+.sw-tab {
+  padding: 8px 12px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--ax-dim);
+  font: inherit;
+  font-size: 12px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+.sw-tab.on { color: #fff; border-bottom-color: var(--accent); }
+.sw-tab:disabled { opacity: 0.35; cursor: default; }
+
+.sw-body { flex: 1; min-height: 0; overflow-y: auto; padding: 12px 16px 16px; scrollbar-width: thin; }
+
+.sw-sec { margin-bottom: 18px; }
+.sw-sec-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
+.sw-sec-head h3 { margin: 0; font-size: 12px; font-weight: 600; letter-spacing: 0.1em; text-transform: uppercase; color: #cfe5ff; }
+
+.sw-kv { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 6px 16px; margin: 0; }
+.sw-kv dt { color: var(--ax-dim); font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; }
+.sw-kv dd { margin: 2px 0 0; overflow-wrap: anywhere; }
+
+.sw-missing { color: var(--ax-faint); font-style: italic; }
+.sw-dim { color: var(--ax-dim); }
+.sw-hint { font-size: 11px; margin: 6px 0 0; }
+.sw-private { margin: 10px 0 0; font-size: 12px; color: var(--ax-dim); border-left: 2px solid var(--ax-off); padding-left: 8px; }
+.sw-tag, .sw-sample {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  vertical-align: middle;
+}
+.sw-tag { border: 1px solid var(--ax-line-hot); color: var(--ax-dim); }
+.sw-sample { background: rgba(255, 181, 71, 0.16); border: 1px solid var(--ax-warn); color: var(--ax-warn); }
+
+.sw-warn {
+  margin-bottom: 14px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--ax-warn) 50%, transparent);
+  border-radius: 8px;
+  background: rgba(255, 181, 71, 0.07);
+  color: #ffd9a0;
+  font-size: 12px;
+}
+.sw-warn ul { margin: 6px 0 0; padding-left: 18px; }
+.sw-err {
+  display: flex;
+  gap: 12px;
+  align-items: baseline;
+  justify-content: space-between;
+  margin: 8px 16px 0;
+  padding: 8px 12px;
+  border: 1px solid rgba(255, 107, 107, 0.5);
+  border-radius: 8px;
+  background: rgba(255, 107, 107, 0.08);
+  color: #ffb3b3;
+  font-size: 12px;
+}
+.sw-body .sw-err { margin: 8px 0 0; }
+.sw-busy { margin: 8px 16px 0; color: var(--accent); font-size: 12px; }
+
+.sw-table-wrap { overflow-x: auto; }
+.sw-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.sw-table th {
+  text-align: left;
+  font-weight: 400;
+  color: var(--ax-dim);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--ax-line);
+}
+.sw-table td { padding: 6px 8px; border-bottom: 1px solid rgba(84, 168, 255, 0.08); vertical-align: top; }
+.sw-code { font-family: 'JetBrains Mono', ui-monospace, monospace; color: #fff; white-space: nowrap; }
+.sw-num { font-family: 'JetBrains Mono', ui-monospace, monospace; white-space: nowrap; }
+.sw-spread { font-size: 11px; }
+.sw-out td { background: rgba(255, 107, 107, 0.06); }
+.sw-src { font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 11px; color: var(--ax-dim); cursor: help; white-space: nowrap; }
+.sw-clear { margin: 8px 0 0; font-size: 12px; }
+
+.sw-chip {
+  display: inline-block;
+  padding: 1px 7px;
+  border-radius: 10px;
+  font-size: 11px;
+  border: 1px solid var(--ax-line-hot);
+  color: var(--ax-dim);
+  white-space: nowrap;
+}
+.sw-chip + .sw-chip, td > .sw-chip:not(:first-child) { margin-left: 6px; }
+.sw-st-current, .sw-st-permanent { border-color: #ff6b6b; color: #ff9d9d; }
+.sw-st-pending, .sw-st-intermittent { border-color: var(--ax-warn); color: var(--ax-warn); }
+
+.sw-thread { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.sw-thread li { padding: 8px 10px; border-radius: 8px; background: rgba(8, 22, 40, 0.5); border: 1px solid rgba(84, 168, 255, 0.1); }
+.sw-thread .sw-th-user { border-color: rgba(84, 168, 255, 0.25); }
+.sw-thread p { margin: 4px 0 0; white-space: pre-wrap; }
+.sw-thread span { font-size: 11px; }
+
+.sw-in, .sw-ta {
+  min-width: 0;
+  padding: 7px 9px;
+  border: 1px solid var(--ax-line);
+  border-radius: 6px;
+  background: rgba(2, 10, 20, 0.6);
+  color: var(--ax-text);
+  font: inherit;
+  font-size: 12px;
+}
+.sw-in:focus, .sw-ta:focus { outline: none; border-color: var(--ax-line-hot); }
+.sw-ta { width: 100%; resize: vertical; }
+.sw-report { min-height: 280px; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; line-height: 1.5; }
+.sw-sel { flex: none; }
+.sw-form { display: flex; gap: 8px; flex-wrap: wrap; }
+.sw-form .sw-in:not(.sw-sel) { flex: 1 1 180px; }
+
+.sw-list { list-style: none; margin: 0 0 10px; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.sw-list li { display: flex; align-items: baseline; gap: 8px; padding: 6px 8px; border-radius: 6px; background: rgba(8, 22, 40, 0.45); }
+.sw-list li.sw-on { outline: 1px solid var(--accent); }
+.sw-list .sw-x { margin-left: auto; font-size: 16px; line-height: 1; }
+.sw-f-confirmed b { color: var(--ax-ok); }
+.sw-f-ruled-out b { color: var(--ax-dim); text-decoration: line-through; }
+.sw-case { flex: 1; text-align: left; background: none; border: 0; padding: 0; color: inherit; font: inherit; cursor: pointer; }
+.sw-case:hover b { color: var(--accent); }
+.sw-danger { color: #ff8a8a; }
+
+.sw-drop {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 28px 16px;
+  border: 1px dashed var(--ax-line-hot);
+  border-radius: 10px;
+  text-align: center;
+}
+.sw-drop .ax-icon { color: var(--accent); }
+.sw-drop p { margin: 0; font-size: 14px; }
+.sw-drop .sw-acts { justify-content: center; }
+
+/* Recent vehicles, from saved cases. */
+.ax-veh-list { list-style: none; margin: 0; padding: 10px; display: flex; flex-direction: column; gap: 6px; }
+.ax-veh {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--ax-line);
+  border-radius: 10px;
+  background: rgba(8, 22, 40, 0.55);
+  color: var(--ax-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.ax-veh .ax-icon { color: #4fb6ff; }
+.ax-veh.on, .ax-veh:hover:not([aria-disabled='true']) { border-color: var(--ax-line-hot); }
+.ax-veh-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.ax-veh-name { font-size: 13px; }
+.ax-veh-sub { font-size: 11px; color: var(--ax-dim); font-family: 'JetBrains Mono', ui-monospace, monospace; }
+
+@media (max-width: 1220px) {
+  .sw { left: calc(var(--ax-pad) + var(--ax-nav-w) + 20px); }
+}
+@media (max-width: 980px) {
+  .sw { right: var(--ax-pad); }
+}
+@media (max-width: 640px) {
+  .sw { left: var(--ax-pad); }
+}
+@media (max-height: 900px) {
+  :root { --sw-deck-h: 36vh; }
+}
+
+/* ---- diagnostic answers: written part, evidence, voice switch ---- */
+.ax-detail {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(84, 168, 255, 0.22);
+  font-size: 14px;
+}
+.ax-detail-head {
+  margin-bottom: 4px;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ax-dim);
+}
+.ax-readall {
+  display: block;
+  margin-top: 8px;
+  padding: 4px 10px;
+  border: 1px solid var(--ax-line);
+  border-radius: 6px;
+  background: none;
+  color: #b7d3ee;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.ax-readall:disabled { opacity: 0.45; cursor: default; }
+.ax-voice-switch.on .ax-mode-radio { border-radius: 50%; }
+.sw-thread-text { margin: 4px 0 0; white-space: pre-wrap; }
+.sw-evidence {
+  display: grid;
+  gap: 6px;
+  margin: 10px 0;
+  padding: 10px 12px;
+  border: 1px solid rgba(84, 168, 255, 0.16);
+  border-radius: 8px;
+  background: rgba(8, 22, 40, 0.45);
+  font-size: 13px;
+}
+.sw-evidence b { display: block; font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--ax-dim); }
+.sw-evidence ul { margin: 2px 0 0; padding-left: 18px; }
+.sw-evidence small { color: var(--ax-dim); font-size: 11px; }
+
+/* ---- master Voice Mode switch ---- */
+.ax-voice-master.off {
+  border-color: rgba(255, 176, 64, 0.45);
+  color: #ffc46b;
+}
+.ax-voice-master.off small { color: #ffc46b; }
+.ax-mode-paused { opacity: 0.45; }
+.ax-voice-off { color: #ffc46b; }
+.ax-voice-off .ax-sys-dot { background: #ffb040; box-shadow: 0 0 8px rgba(255, 176, 64, 0.6); }
+.ax-mic:disabled { opacity: 0.4; cursor: not-allowed; }
+
+/* ---- conversation: expanded reading mode and jump-to-latest ---- */
+
+/* Expanded, the deck rises over the reactor to the top bar so a long
+   diagnostic answer reads as a page rather than through a slot. Placed after
+   the scan rule so it wins over the scan-compacted height too. It keeps the
+   deck's own layer: the HUD — errors, tool status, pictures — stays above. */
+.ax-deck.ax-deck-expanded {
+  height: calc(100vh - var(--ax-top-h) - 34px);
+  max-height: calc(100vh - var(--ax-top-h) - 34px);
+}
+.ax-deck-expanded .ax-convo { flex: 1 1 auto; }
+.ax-deck-expanded .ax-log { max-height: none; }
+.ax-deck-expanded .ax-msg { max-width: 94%; }
+
+.ax-log:focus-visible { outline: 1px solid var(--ax-line-hot); outline-offset: 2px; border-radius: 6px; }
+
+/* Shown when text lands below a reader who scrolled up: the log stays where
+   they are, and this is how they get back. */
+.ax-jump {
+  position: absolute;
+  left: 50%;
+  bottom: 14px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border: 1px solid var(--ax-line-hot);
+  border-radius: 999px;
+  background: rgba(8, 22, 40, 0.92);
+  color: #d9eeff;
+  font: inherit;
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  box-shadow: 0 0 16px color-mix(in srgb, var(--accent) 30%, transparent);
+}
+.ax-jump .ax-icon { transform: rotate(90deg); }
+.ax-jump:hover, .ax-jump:focus-visible { border-color: var(--accent); }
+
+/* Phones and short windows: the deck's fixed rows — chips, composer, the
+   voice controls — added up to more than the space under the reactor, and the
+   conversation was squeezed to a few pixels and spilled underneath the
+   composer, where a tap or a wheel over it reached the text box instead. Here
+   the conversation keeps a readable height and the deck itself scrolls to the
+   controls below it. */
+@media (max-width: 640px), (max-height: 680px) {
+  .ax-deck { overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+  .ax-convo { flex: none; }
+  /* Short enough that the chips and the composer still fit under it. */
+  .ax-log { max-height: 28vh; }
+  /* Expanded fills the deck down to the composer. */
+  .ax-deck-expanded .ax-convo { flex: none; }
+  .ax-deck-expanded .ax-log { max-height: calc(100vh - var(--ax-top-h) - 280px); }
 }

@@ -1,4 +1,4 @@
-import { getMic } from './audio'
+import { getMic, MicReleasedError } from './audio'
 
 /**
  * Voice-activity detection and segment capture.
@@ -44,8 +44,12 @@ export type Vad = {
    *  past echo cancellation does not register as the user talking. */
   setGuard: (on: boolean) => void
   live: () => boolean
-  /** Live internals, for the diagnostics panel. */
-  meter: () => { energy: number; floor: number; threshold: number; speaking: boolean }
+  /** End the segment being recorded now, without waiting for silence — the
+   *  push-to-talk Finish. True if a segment is on its way to onEnd. */
+  cut: () => boolean
+  /** Live internals. `quietMs` is how long since the signal was last above
+   *  the release level — real silence, which the turn-taking logic times. */
+  meter: () => { energy: number; floor: number; threshold: number; speaking: boolean; quietMs: number }
 }
 
 // ---------------------------------------------------------------------------
@@ -104,17 +108,18 @@ export async function startVad(h: VadHandlers): Promise<Vad> {
   try {
     stream = await getMic()
   } catch (err) {
+    if (err instanceof MicReleasedError) return { stop: () => {}, setGuard: () => {}, live: () => false, cut: () => false, meter: () => ({ energy: 0, floor: 0, threshold: 0, speaking: false, quietMs: Infinity }) }
     h.onError(
       err instanceof DOMException && err.name === 'NotAllowedError'
         ? 'Microphone access denied — voice input is unavailable.'
         : 'No microphone available.',
     )
-    return { stop: () => {}, setGuard: () => {}, live: () => false, meter: () => ({ energy: 0, floor: 0, threshold: 0, speaking: false }) }
+    return { stop: () => {}, setGuard: () => {}, live: () => false, cut: () => false, meter: () => ({ energy: 0, floor: 0, threshold: 0, speaking: false, quietMs: Infinity }) }
   }
 
   if (typeof MediaRecorder === 'undefined') {
     h.onError('This browser cannot record audio — voice input is unavailable.')
-    return { stop: () => {}, setGuard: () => {}, live: () => false, meter: () => ({ energy: 0, floor: 0, threshold: 0, speaking: false }) }
+    return { stop: () => {}, setGuard: () => {}, live: () => false, cut: () => false, meter: () => ({ energy: 0, floor: 0, threshold: 0, speaking: false, quietMs: Infinity }) }
   }
 
   const mime = pickMime()
@@ -268,6 +273,24 @@ export async function startVad(h: VadHandlers): Promise<Vad> {
       guard = on
     },
     live: () => !stopped,
-    meter: () => ({ energy: smoothEnergy, floor, threshold, speaking }),
+    cut: () => {
+      if (speaking) {
+        armedAt = 0
+        endSegment()
+        return true
+      }
+      if (armedAt !== 0) {
+        armedAt = 0
+        discardRecorder()
+      }
+      return false
+    },
+    meter: () => ({
+      energy: smoothEnergy,
+      floor,
+      threshold,
+      speaking,
+      quietMs: lastLoud ? performance.now() - lastLoud : Infinity,
+    }),
   }
 }

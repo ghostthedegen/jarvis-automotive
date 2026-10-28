@@ -4,9 +4,15 @@ import { Hud } from './ui/Hud'
 import { Boot } from './ui/Boot'
 import { Ignition } from './ui/Ignition'
 import { Diagnostics } from './ui/Diagnostics'
+import { InputDeck } from './ui/InputDeck'
+import { Shell } from './ui/Shell'
+import { ScanWorkspace } from './ui/ScanWorkspace'
+import { useScan, takeContext, forgetContext } from './scanStore'
+import { Lightbox } from './ui/Visuals'
 import { useStore } from './store'
 import { startVoice, type Voice, type VoiceMode } from './lib/voice'
-import { createSpeaker, cycleVoice, currentVoiceName } from './lib/tts'
+import { createSpeaker, cycleVoice, currentVoiceName, audible, setVoiceOutput } from './lib/tts'
+import { EXPAND_PROMPT, detailRequest, makeDetailTracker, makeSpokenFilter, speakable } from './lib/answer'
 import * as sfx from './lib/sfx'
 import * as music from './lib/music'
 import * as hands from './lib/hands'
@@ -23,15 +29,25 @@ import {
   watchPanels,
   watchBlades,
   watchCapture,
+  watchVisuals,
+  watchOpenLink,
+  watchDenied,
   watchUi,
   watchConnection,
   connectedLabels,
   usingBridge,
+  type AskHandlers,
   type Msg,
 } from './lib/brain'
-import { startAnalyser, micLevel } from './lib/audio'
+import { startAnalyser, micLevel, releaseMic, MicReleasedError } from './lib/audio'
+import { voiceAllowed } from './lib/voiceMode'
 import { probeCapabilities } from './lib/capabilities'
 import { env } from './config'
+import { REGISTRY } from './lib/visuals/registry'
+import { itemsFromText, resolveRequest, summarise } from './lib/visuals/resolve'
+import { parseVisualRequest } from './lib/visuals/types'
+import { buildLink, describeOpen, matchOpenCommand, openInNewTab, spokenOpen, type WebLink } from './lib/web'
+import { attachBridge, beginTrace, mark } from './lib/timing'
 
 /**
  * The conversation.
@@ -42,18 +58,14 @@ import { env } from './config'
  * so there is no way for the user to get a word in.
  *
  * It is an event machine now. The voice loop runs continuously and pushes
- * events at us; every one of them is legal in every phase. Saying anything at
- * all stops him talking, and whatever you say next becomes the new turn.
+ * events at us; every one of them is legal in every phase. While he is busy or
+ * audible, the only thing that stops him by voice is "Hi Jarvis" — see
+ * onInterrupt. Typing waits for him to finish rather than cutting him off.
  */
 
 /** How long to wait for someone to start speaking after he wakes. Generous:
  *  people say his name and *then* think about what they wanted. */
 const AWAIT_SPEECH_MS = 14000
-
-/** After an answer, how long the mic stays open for a follow-up before he
- *  drops back to standby. Long enough that you don't have to say the name
- *  again to continue a thought. */
-const FOLLOW_UP_MS = 11000
 
 /** crypto.randomUUID needs a secure context, which a LAN address over plain
  *  http is not. Not worth failing a whole turn over an id. */
@@ -69,6 +81,12 @@ const BARE_NAME = new RegExp(`^(?:hey|hi|ok|okay|yo)?\\s*${NAME}[\\s,.!?]*$`, 'i
 /** A leading vocative on a real command: "Jarvis, what's the weather". */
 const LEADING_NAME = new RegExp(`^(?:hey|hi|ok|okay|yo)?\\s*${NAME}\\b[\\s,.:!?-]*`, 'i')
 
+/** The same words twice inside this window is one utterance delivered twice. */
+const DUPLICATE_MS = 2500
+
+/** Which answer-detail setting the model has been told, per conversation. */
+const detailTold = makeDetailTracker()
+
 export default function App() {
   const store = useStore
   const phase = useStore((s) => s.phase)
@@ -82,9 +100,35 @@ export default function App() {
    * the phase, the speaker, or the busy state on its way to the floor.
    */
   const turn = useRef(0)
+  /** The JARVIS turn id the answer in flight will appear under, so pictures
+   *  that arrive before its first word still land beside it. */
+  const answerId = useRef<string | null>(null)
   const booting = useRef(false)
   const idleTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  /** The window the current listen was opened with, so hearing the user can
+   *  restart it rather than letting it run out mid-question. */
+  const idleWindow = useRef(AWAIT_SPEECH_MS)
   const voicePoll = useRef<ReturnType<typeof setInterval> | null>(null)
+  /** Typed while he was talking; sent the moment he finishes. */
+  const queued = useRef('')
+  /** The last utterance handed to respond(), for refusing a repeat of it. */
+  const lastSent = useRef({ text: '', at: 0 })
+  /**
+   * Things the interface did without the model, told to it with the next
+   * question. On the bridge the conversation lives in the agent session, so a
+   * site opened locally would otherwise be news to it — and "now search it for
+   * brake pads" would have nothing for "it" to mean.
+   */
+  const asides = useRef<string[]>([])
+  /**
+   * Moves whenever Voice Mode or Voice Response changes. A turn only speaks
+   * while it still matches the value it started with, so switching mid-answer
+   * never resumes the old answer's audio from the middle — on either path.
+   */
+  const audioEpoch = useRef(0)
+  /** Moves whenever the voice loop is started or stopped, so a start that
+   *  finishes after Voice Mode was turned off is thrown away. */
+  const voiceGen = useRef(0)
 
   // -- helpers --------------------------------------------------------------
 
@@ -103,6 +147,11 @@ export default function App() {
     silence()
     turn.current++
     const s = store.getState()
+    // A message waiting for him to finish speaking is still the user's.
+    if (queued.current) {
+      s.setDraft(s.draft ? `${queued.current} ${s.draft}` : queued.current)
+      queued.current = ''
+    }
     s.setCaption('')
     s.setActiveTool(null)
     music.working(false)
@@ -111,21 +160,94 @@ export default function App() {
     s.setPhase('dormant')
   }
 
+  /**
+   * Give up on the user only when they are genuinely silent. The timer used to
+   * run from the moment he started listening and nothing reset it while the
+   * user spoke, so a long question that began late in the window was cut off
+   * by standby half way through. And never while words are held: in
+   * push-to-talk those are waiting on the Finish button, not on the clock.
+   */
+  const armIdle = () => {
+    clearIdle()
+    idleTimer.current = setTimeout(() => {
+      idleTimer.current = null
+      if (voice.current?.held()) armIdle()
+      else goDormant()
+    }, idleWindow.current)
+  }
+
   /** Open the mic and wait. `window` is how long before he gives up. */
   const listen = (window: number) => {
-    clearIdle()
     const s = store.getState()
     s.setCaption('')
+    // Voice Mode off: there is no microphone to wait on. Back to standby,
+    // ready for the next typed question.
+    if (!s.voiceMode) {
+      clearIdle()
+      s.setPhase('dormant')
+      return
+    }
     s.setPhase('listening')
     sfx.play('listen')
-    idleTimer.current = setTimeout(goDormant, window)
+    idleWindow.current = window
+    armIdle()
   }
 
   // -- one turn -------------------------------------------------------------
 
+  /**
+   * A plain "open eBay" or "search eBay for brake pads", done here. The link
+   * comes from the same validated table the model's open_website uses; only
+   * the round trip through Claude is skipped. Returns what he said.
+   */
+  const answerLocally = (link: WebLink, turnId: string, spk: ReturnType<typeof createSpeaker>) => {
+    const s = store.getState()
+    const opened = openInNewTab(link.url)
+    const line = spokenOpen(link, opened)
+    s.ensureTurn(turnId)
+    s.addWebNote(turnId, { kind: 'link', label: link.label, url: link.url, opened })
+    s.setPhase('speaking')
+    s.appendToLastTurn(line)
+    spk.push(line)
+    if (usingBridge) asides.current.push(`(Context: the interface itself just did this for the user: ${describeOpen(link, opened)})`)
+    return line
+  }
+
+  /**
+   * "Read the full explanation aloud": the previous answer, all of it, spoken.
+   * Nothing goes to the model — the words are already on screen. With Voice
+   * Response off it says so on screen rather than overriding the switch.
+   */
+  const readBack = (turnId: string, spk: ReturnType<typeof createSpeaker>) => {
+    const s = store.getState()
+    const prev = [...s.turns].reverse().find((t) => t.role === 'jarvis' && t.text && t.id !== turnId)
+    const line = !prev
+      ? 'There is no answer to read yet, sir.'
+      : !s.voiceResponse
+        ? 'Voice Response is off, sir. The full answer is on screen above.'
+        : 'Very good, sir.'
+    s.ensureTurn(turnId)
+    s.setPhase('speaking')
+    s.appendToLastTurn(line)
+    spk.push(line)
+    if (prev && s.voiceResponse) spk.push(` ${speakable(prev.text)}`)
+    return line
+  }
+
   const respond = async (said: string): Promise<void> => {
     const mine = ++turn.current
     const stale = () => mine !== turn.current
+    const myAudio = audioEpoch.current
+    /** Voice settings unchanged since this turn began: it may still speak. */
+    const voiceLive = () => myAudio === audioEpoch.current
+
+    // Only an utterance that is wholly an open or search command, nothing more.
+    const command = matchOpenCommand(said)
+    const local = command ? buildLink(command) : null
+    // "More detail" and "read it all out" are about the previous answer, so
+    // the mechanic never has to repeat the question.
+    const request = local ? null : detailRequest(said)
+    const trace = beginTrace(said, local || request === 'read-full' ? 'local' : 'model')
 
     clearIdle()
     const s = store.getState()
@@ -137,52 +259,177 @@ export default function App() {
     s.pushTurn({ id: newId(), role: 'user', text: said })
     s.setPhase('thinking')
 
-    const spk = createSpeaker()
+    const spk = createSpeaker({
+      onSound: (kind) => {
+        mark(trace, 'firstAudio')
+        if (kind === 'answer') mark(trace, 'answerAudio')
+      },
+    })
     speaker.current = spk
     sfx.duck(true)
     music.duck(true)
 
     const turnId = newId()
+    answerId.current = turnId
     let started = false
     let filled = false
+    /** ask() has returned and the turn has been wound up here. */
+    let handedBack = false
+    /** Speech that arrived after that — see onSettled below. */
+    let late: ReturnType<typeof createSpeaker> | null = null
+    /** The diagnostic case this question was asked about, if one is open. */
+    let scan: { caseId: string | null; text: string } | null = null
+    /** Only the spoken summary goes to the speaker; the written part is shown. */
+    const spoken = makeSpokenFilter()
+    let detailSent = false
+    /** Where this exchange was saved on its case, so a late tail can be added. */
+    let recorded: { caseId: string; at: number } | null = null
 
     try {
-      const { text } = await ask(said, history.current, {
-        onText: (delta) => {
-          if (stale()) return
-          if (!started) {
-            started = true
-            store.getState().setPhase('speaking')
-            // The answer arriving is what ends the tool phase — a timer would
-            // clear the readout while a slow tool was still running.
-            store.getState().setActiveTool(null)
-            music.working(false)
-            store.getState().pushTurn({ id: turnId, role: 'jarvis', text: '' })
-          }
-          store.getState().appendToLastTurn(delta)
-          spk.push(delta)
-        },
-        onTool: (name) => {
-          if (stale()) return
-          // Only claim the tooling phase while he has nothing to say yet.
-          // Setting it unconditionally pinned the machine in 'tooling' for the
-          // rest of any answer that called a tool after it started talking,
-          // which also broke the reactor's lip-sync for the remainder.
-          if (!started) store.getState().setPhase('tooling')
-          store.getState().setActiveTool(name)
-          sfx.play('tool')
-          music.working(true)
-          // Say something the moment work starts — a tool can take ten seconds
-          // and silence that long reads as a crash. Once per turn only; a
-          // chain of five tools shouldn't produce five apologies.
-          if (!filled && !started) {
-            filled = true
-            spk.say(forTool(name))
-          }
-        },
-      })
+      let text: string
+      /** The bridge is still putting this answer's pictures up. */
+      let presenting = false
+      if (local) {
+        mark(trace, 'sent')
+        text = answerLocally(local, turnId, spk)
+        mark(trace, 'firstText')
+        requestAnimationFrame(() => mark(trace, 'firstShown'))
+      } else if (request === 'read-full') {
+        mark(trace, 'sent')
+        text = readBack(turnId, spk)
+        mark(trace, 'firstText')
+        requestAnimationFrame(() => mark(trace, 'firstShown'))
+      } else {
+        const notes = asides.current.splice(0)
+        // An open diagnostic case travels with the question, redacted, the
+        // same way the asides do — see scanStore.takeContext.
+        scan = takeContext(!usingBridge)
+        if (scan?.text) notes.push(scan.text)
+        // One line saying how much to write; the rules for it are in the
+        // system prompt. "More detail" is a one-off Deep Analysis of the last
+        // answer rather than a new question.
+        const { answerDetail, responseMode } = store.getState()
+        const expand = request === 'expand'
+        const tag = detailTold.take(answerDetail, !usingBridge, expand ? 'deep' : null)
+        if (tag) {
+          notes.push(tag)
+          detailSent = true
+        }
+        const asked = expand ? EXPAND_PROMPT : said
+        const prompt = notes.length ? `${notes.join('\n')}\n\n${asked}` : asked
+        // A deep written answer gets deep reasoning, unless Fast was chosen.
+        const mode = responseMode === 'auto' && (expand || answerDetail === 'deep') ? 'deep' : responseMode
+        mark(trace, 'sent')
+        const handlers: AskHandlers = {
+          onTiming: (b) => attachBridge(trace, b),
+          onSettled: () => {
+            // The answer went on after it was handed back — the written part
+            // of a diagnosis often does — so the case gets all of it, not the
+            // part that had arrived when it was first saved.
+            if (recorded) {
+              const shown = store.getState().turns.find((t) => t.id === turnId)?.text
+              if (shown) useScan.getState().amendExchange(recorded.caseId, recorded.at, shown)
+            }
+            if (stale()) return
+            const rest = spoken.flush()
+            if (rest && !late && handedBack && voiceLive()) {
+              late = createSpeaker()
+              speaker.current = late
+            }
+            if (rest && voiceLive()) late?.push(rest)
+            const l = late
+            if (!l) return
+            void l.end().then(() => {
+              if (stale() || speaker.current !== l) return
+              speaker.current = null
+              listen(store.getState().followUpMs)
+            })
+          },
+          onText: (delta) => {
+            if (handedBack) {
+              // The answer was handed back once the panel went up, and then
+              // work resumed and produced more of it — often the written part
+              // of a diagnosis. It is kept on its own answer even if a newer
+              // question has started meanwhile: nothing written is dropped.
+              store.getState().appendToTurn(turnId, delta)
+              if (stale()) return
+              // Spoken as a continuation, on a speaker "Hi Jarvis" can still
+              // cut off. The written part is shown, not spoken: it opens no
+              // speaker at all.
+              const say = spoken.feed(delta)
+              if (!say || !voiceLive()) return
+              if (!late) {
+                late = createSpeaker()
+                speaker.current = late
+                clearIdle()
+                store.getState().setPhase('speaking')
+              }
+              late.push(say)
+              return
+            }
+            if (stale()) return
+            if (!started) {
+              started = true
+              mark(trace, 'firstText')
+              // The next frame is the first one that can show it.
+              requestAnimationFrame(() => mark(trace, 'firstShown'))
+              store.getState().setPhase('speaking')
+              // The answer arriving is what ends the tool phase — a timer would
+              // clear the readout while a slow tool was still running.
+              store.getState().setActiveTool(null)
+              music.working(false)
+              // A link may already have opened the answer's bubble.
+              store.getState().ensureTurn(turnId)
+            }
+            store.getState().appendToLastTurn(delta)
+            const say = spoken.feed(delta)
+            if (voiceLive()) spk.push(say)
+          },
+          onTool: (name) => {
+            if (stale()) return
+            // Only claim the tooling phase while he has nothing to say yet.
+            // Setting it unconditionally pinned the machine in 'tooling' for the
+            // rest of any answer that called a tool after it started talking,
+            // which also broke the reactor's lip-sync for the remainder.
+            if (!started) store.getState().setPhase('tooling')
+            store.getState().setActiveTool(name)
+            sfx.play('tool')
+            music.working(true)
+            // Say something the moment work starts — a tool can take ten seconds
+            // and silence that long reads as a crash. Once per turn only; a
+            // chain of five tools shouldn't produce five apologies.
+            if (!filled && !started) {
+              filled = true
+              if (voiceLive()) spk.say(forTool(name))
+            }
+          },
+        }
+        ;({ text, presenting = false } = await ask(prompt, history.current, handlers, mode))
+      }
+      mark(trace, 'textDone')
+      handedBack = true
 
       if (stale()) return
+
+      // The case keeps its own record of what was asked about it and what he
+      // said, so reopening it later shows the discussion beside the scan.
+      if (scan?.caseId && text) {
+        const shown = store.getState().turns.find((t) => t.id === turnId)?.text
+        recorded = { caseId: scan.caseId, at: useScan.getState().recordExchange(scan.caseId, said, shown || text) }
+      }
+
+      // No pictures were asked for: show any components the exchange plainly
+      // named. The structured request is the real mechanism; this keeps the
+      // direct path, and a model that forgot the tool, from showing nothing.
+      // Not while the model's own pictures are still on their way.
+      if (text && !presenting && !store.getState().visuals[turnId]) {
+        const items = itemsFromText(`${said}\n${text}`, REGISTRY)
+        if (items.length) {
+          store
+            .getState()
+            .setVisuals(turnId, resolveRequest({ topic: items[0].component, items }, REGISTRY, newId(), 'text'))
+        }
+      }
 
       // The bridge keeps conversation state in its own session, so history is
       // only threaded through on the direct path.
@@ -194,10 +441,18 @@ export default function App() {
         }
       }
 
+      // What was held back at the end of the summary. Anything that streams
+      // in after this is a continuation, and is filtered there.
+      const rest = spoken.flush()
+      if (voiceLive()) spk.push(rest)
       await spk.end()
+      mark(trace, 'audioDone')
       if (stale()) return
       sfx.play('done')
     } catch (err) {
+      // The scan never reached him; send it again with the next question.
+      if (scan?.text) forgetContext(scan.caseId)
+      if (detailSent) detailTold.forget()
       if (stale()) return
       console.error(err)
       sfx.play('error')
@@ -211,32 +466,39 @@ export default function App() {
         music.duck(false)
         store.getState().setActiveTool(null)
         music.working(false)
+        // Something was typed while he spoke. It was held back so as not to
+        // cut him off; now he has finished, it is the next turn.
+        const next = queued.current
+        queued.current = ''
+        if (next) void respond(next)
         // Stay open. Having to say his name again to add one more sentence is
-        // the difference between a conversation and a vending machine.
-        listen(FOLLOW_UP_MS)
+        // the difference between a conversation and a vending machine. How long
+        // is the user's call (the conversation timeout under the composer).
+        else listen(store.getState().followUpMs)
       }
     }
   }
 
   // -- voice events ---------------------------------------------------------
 
-  /** What the voice loop should do with what it hears, derived from phase. */
+  /**
+   * What the voice loop should do with what it hears, derived from phase —
+   * and from whether he is audible, which the phase alone does not say. The
+   * greeting plays while the phase is already 'listening', and the V and T
+   * lines while he is on standby; each of those used to be transcribed as the
+   * user, so "Yes, sir?" could be sent to the model as a question.
+   */
   const mode = (): VoiceMode => {
-    switch (store.getState().phase) {
-      case 'offline':
-      case 'boot':
-        return 'deaf'
-      case 'dormant':
-        return 'wake'
-      case 'waking':
-      case 'listening':
-        return 'command'
-      default:
-        return 'guard' // thinking, tooling, speaking
-    }
+    const phase = store.getState().phase
+    if (phase === 'offline' || phase === 'boot') return 'deaf'
+    if (isBusy(phase) || audible()) return 'guard'
+    return phase === 'dormant' ? 'wake' : 'command'
   }
 
   const onWake = (trailing: string) => {
+    // Voice Mode off: nothing heard reaches a turn, even a transcript that
+    // was already on its way when the switch went.
+    if (!store.getState().voiceMode) return
     const phase = store.getState().phase
     if (phase === 'offline' || phase === 'boot') return
 
@@ -244,17 +506,21 @@ export default function App() {
     sfx.play('wake')
 
     // "Jarvis, what's happening in AI this week" in one breath. Waiting for a
-    // greeting he didn't need is the most common way an assistant wastes time.
+    // greeting he didn't need is the most common way an assistant wastes time
+    // — but the words after his name are the start of the question, not all
+    // of it, so they are not sent from here. Listen quietly; the voice loop is
+    // still assembling the sentence and delivers it through onUtterance.
     if (trailing) {
-      void respond(trailing)
+      listen(AWAIT_SPEECH_MS)
+      store.getState().setCaption(trailing)
       return
     }
 
     store.getState().setPhase('waking')
 
-    // Answer to his name. Deliberately NOT awaited any more: the microphone is
-    // already open and the echo filter knows his voice, so the user can talk
-    // straight over the greeting instead of waiting it out.
+    // Answer to his name. Not awaited: listening starts now, and the voice
+    // loop treats the greeting like any other speech — ignored unless it is
+    // "Hi Jarvis" — so the question is heard from the moment it ends.
     const greeting = createSpeaker()
     speaker.current = greeting
     greeting.say(attention())
@@ -264,13 +530,13 @@ export default function App() {
   }
 
   /**
-   * Someone started talking. This is the whole point of the rewrite: he stops,
-   * immediately, whatever he was doing.
+   * Stop him, whatever he was doing, and abandon the answer in flight. Reached
+   * only from "Hi Jarvis" and the deliberate controls (Space, the talk button)
+   * — never from the microphone merely hearing something.
    */
-  const onSpeechStart = () => {
-    clearIdle()
+  const cutIn = () => {
     const phase = store.getState().phase
-    if (phase === 'offline' || phase === 'boot' || phase === 'dormant') return
+    if (phase === 'offline' || phase === 'boot') return
 
     const wasBusy =
       phase === 'thinking' || phase === 'tooling' || phase === 'speaking'
@@ -285,13 +551,100 @@ export default function App() {
       music.working(false)
       sfx.duck(false)
       music.duck(false)
+      idleWindow.current = AWAIT_SPEECH_MS
     }
+    // A message typed while he spoke was waiting for him to finish. He has
+    // been stopped instead, so it goes back in the box rather than being sent
+    // over whatever the user is about to say.
+    if (queued.current) {
+      const s = store.getState()
+      s.setDraft(s.draft ? `${queued.current} ${s.draft}` : queued.current)
+      queued.current = ''
+    }
+    if (phase === 'dormant') return
     store.getState().setPhase('listening')
+    armIdle()
+  }
+
+  /** "Hi Jarvis" over him: stop, and listen for the next question. */
+  const onInterrupt = (trailing: string) => {
+    // Voice Mode off: nothing heard reaches a turn, even a transcript that
+    // was already on its way when the switch went.
+    if (!store.getState().voiceMode) return
+    const phase = store.getState().phase
+    if (phase === 'offline' || phase === 'boot') return
+    cutIn()
+    sfx.play('wake')
+    listen(AWAIT_SPEECH_MS)
+    // The voice loop is already carrying these into the next turn.
+    if (trailing) store.getState().setCaption(trailing)
+  }
+
+  /** The user is audibly mid-sentence. Keep the window open. */
+  const onHearing = () => {
+    // Voice Mode off: nothing heard reaches a turn, even a transcript that
+    // was already on its way when the switch went.
+    if (!store.getState().voiceMode) return
+    const phase = store.getState().phase
+    if (phase === 'listening' || phase === 'waking') armIdle()
+  }
+
+  // -- typed and push-to-talk input -------------------------------------------
+
+  const isBusy = (phase: string) =>
+    phase === 'thinking' || phase === 'tooling' || phase === 'speaking'
+
+  /**
+   * A typed message is a turn like any other, with no recogniser involved —
+   * except that it does not cut him off. Typed while he is busy, it waits and
+   * goes as the next turn when he finishes (see respond's finally).
+   */
+  const submitText = (text: string) => {
+    const said = text.trim()
+    const phase = store.getState().phase
+    if (!said || phase === 'offline' || phase === 'boot') return
+    store.getState().setError(null)
+    if (isBusy(phase)) {
+      queued.current = queued.current ? `${queued.current}\n${said}` : said
+      return
+    }
+    // Anything half-said is superseded by what was typed.
+    voice.current?.cancel()
+    void respond(said)
+  }
+
+  /** Talk button: start listening without the wake word or a greeting. */
+  const beginTurn = () => {
+    const phase = store.getState().phase
+    if (phase === 'offline' || phase === 'boot') return
+    if (!store.getState().voiceMode) {
+      store.getState().setError('Voice Mode is off. Type your question, or turn Voice Mode on to talk.')
+      return
+    }
+    store.getState().setError(null)
+    if (isBusy(phase) || audible()) cutIn()
+    else sfx.play('wake')
+    listen(AWAIT_SPEECH_MS)
+  }
+
+  /** Finish button: send what has been said so far, now. */
+  const finishTurn = () => {
+    const phase = store.getState().phase
+    if (phase === 'listening' || phase === 'waking') voice.current?.finish()
   }
 
   const onUtterance = (text: string) => {
+    // Voice Mode off: nothing heard reaches a turn, even a transcript that
+    // was already on its way when the switch went.
+    if (!store.getState().voiceMode) return
     const phase = store.getState().phase
     if (phase === 'offline' || phase === 'boot' || phase === 'dormant') return
+    // Never a turn while he is busy or audible. The voice loop already holds
+    // to this; a hold timer or a late transcript must not get round it.
+    if (isBusy(phase) || audible()) return
+    const now = Date.now()
+    if (text === lastSent.current.text && now - lastSent.current.at < DUPLICATE_MS) return
+    lastSent.current = { text, at: now }
 
     // People keep using his name as a vocative once they're already talking to
     // him. Strip it rather than sending "jarvis" to the model as a question.
@@ -309,11 +662,74 @@ export default function App() {
   }
 
   const onPartial = (text: string) => {
+    // Voice Mode off: nothing heard reaches a turn, even a transcript that
+    // was already on its way when the switch went.
+    if (!store.getState().voiceMode) return
     store.getState().setCaption(text)
   }
 
   const onVoiceError = (message: string) => {
     store.getState().setError(message)
+  }
+
+  // -- the microphone, under Voice Mode ------------------------------------
+
+  /**
+   * Open the microphone and start the voice loop: wake word, recognition,
+   * spoken interruption. Permission is asked for here, as at boot; refused,
+   * the loop reports it and voice input stays unavailable.
+   */
+  const startListening = async () => {
+    const gen = ++voiceGen.current
+    // The analyser is what makes the reactor pulse with your voice. It needs a
+    // getUserMedia stream; speech recognition does not, and gets its own. So a
+    // failure here costs the animation and nothing else — saying "voice input
+    // is unavailable" was both alarming and untrue.
+    try {
+      await startAnalyser()
+    } catch (err) {
+      if (err instanceof MicReleasedError) return
+      console.warn(
+        '[jarvis] no microphone stream — the reactor will not pulse with your ' +
+          'voice. Speech recognition is unaffected.',
+      )
+    }
+    if (gen !== voiceGen.current) return
+    const v = await startVoice({
+      mode,
+      settings: () => store.getState().voiceSettings,
+      onWake,
+      onInterrupt,
+      onHearing,
+      onPartial,
+      onUtterance,
+      onError: onVoiceError,
+    })
+    // Switched off (or on and off again) while that was starting.
+    if (gen !== voiceGen.current || !store.getState().voiceMode) {
+      v.cancel()
+      v.stop()
+      return
+    }
+    voice.current = v
+  }
+
+  /**
+   * Voice Mode off: recognition stopped and not restarted, anything half-heard
+   * thrown away, the microphone released. Typed chat is untouched.
+   */
+  const stopListening = () => {
+    voiceGen.current++
+    voice.current?.cancel()
+    voice.current?.stop()
+    voice.current = null
+    releaseMic()
+    const s = store.getState()
+    s.setCaption('')
+    if (s.phase === 'listening' || s.phase === 'waking') {
+      clearIdle()
+      s.setPhase('dormant')
+    }
   }
 
   // -- power on -------------------------------------------------------------
@@ -364,6 +780,46 @@ export default function App() {
     watchServers((servers) => store.getState().setConnected(servers))
     watchPanels((panel) => store.getState().pushPanel(panel))
     watchBlades((blade) => store.getState().pushBlade(blade))
+
+    /**
+     * Pictures for the answer being given. Parsed strictly — it is model
+     * output — and a request with nothing usable in it shows nothing rather
+     * than failing: the explanation does not depend on its pictures.
+     */
+    watchVisuals(async (raw) => {
+      const id = answerId.current
+      const req = parseVisualRequest(raw)
+      if (!id || !req) return { summary: 'Nothing was shown: the request named no usable component.' }
+      const set = resolveRequest(req, REGISTRY, newId(), 'tool')
+      store.getState().setVisuals(id, set)
+      return { summary: summarise(set) }
+    })
+
+    /**
+     * Opening a site. The address comes from the fixed table in lib/web, never
+     * from the model, and the link is kept beside the answer whether or not
+     * the tab opened, so a blocked pop-up is one click from working.
+     */
+    watchOpenLink((raw) => {
+      const id = answerId.current
+      const link = buildLink(raw)
+      if (!id || !link) return { error: 'That is not a site I can open.' }
+      const opened = openInNewTab(link.url)
+      // The answer's bubble normally appears with its first word. The model is
+      // told the link is on screen now, and the turn may never produce a word
+      // at all, so the bubble is opened here if it is not there yet.
+      store.getState().ensureTurn(id)
+      store.getState().addWebNote(id, { kind: 'link', label: link.label, url: link.url, opened })
+      return { summary: describeOpen(link, opened) }
+    })
+
+    /** A web service turned JARVIS away. Said on screen, by name. */
+    watchDenied((d) => {
+      const id = answerId.current
+      if (!id) return
+      store.getState().ensureTurn(id)
+      store.getState().addWebNote(id, { kind: 'denied', service: d.service, status: d.status, reason: d.reason })
+    })
 
     /**
      * JARVIS asking to see something.
@@ -454,16 +910,33 @@ export default function App() {
     // on screen still shows it. Better to say so than to let him quietly forget.
     watchConnection((state) => {
       if (state === 'lost') {
+        store.getState().setLink('offline')
         store.getState().setError('Bridge connection lost — reconnecting.')
       } else if (state === 'reconnected') {
+        // A new agent session is a new conversation: open cases are told
+        // their scan again rather than assumed remembered.
+        useScan.getState().newConversation()
+        detailTold.forget()
+        store.getState().setLink('online')
         store
           .getState()
           .setError('Bridge reconnected. The previous conversation was not kept.')
       }
     })
-    const warming = warm().catch((err: Error) => s.setError(err.message))
+    s.setLink('connecting')
+    const warming = warm()
+      // Direct mode with no key has nothing to warm and resolves at once — it
+      // must not report itself online on the way past.
+      .then(() => {
+        if (usingBridge || env.anthropicKey) store.getState().setLink('online')
+      })
+      .catch((err: Error) => {
+        store.getState().setLink('offline')
+        s.setError(err.message)
+      })
 
     if (!usingBridge && !env.anthropicKey) {
+      s.setLink('offline')
       s.setError(
         'No Anthropic API key — copy .env.example to .env.local and set VITE_ANTHROPIC_API_KEY.',
       )
@@ -496,33 +969,14 @@ export default function App() {
     store.getState().setConnected(connectedLabels())
     store.getState().setVoice(currentVoiceName())
 
-    // The analyser is what makes the reactor pulse with your voice. It needs a
-    // getUserMedia stream; speech recognition does not, and gets its own. So a
-    // failure here costs the animation and nothing else — saying "voice input
-    // is unavailable" was both alarming and untrue.
-    try {
-      await startAnalyser()
-    } catch {
-      console.warn(
-        '[jarvis] no microphone stream — the reactor will not pulse with your ' +
-          'voice. Speech recognition is unaffected.',
-      )
-    }
-
     // Ask the bridge which speech engines exist before the loop starts, so the
     // first turn already uses ElevenLabs when a key is present and the browser
     // fallback when it is not — no flag, no reload.
     await probeCapabilities()
 
-    // One voice loop, started once, running until the page closes.
-    voice.current = await startVoice({
-      mode,
-      onWake,
-      onSpeechStart,
-      onPartial,
-      onUtterance,
-      onError: onVoiceError,
-    })
+    // The voice loop runs while Voice Mode is on; off, the microphone is never
+    // opened and JARVIS is typed to.
+    if (store.getState().voiceMode) await startListening()
 
     store.getState().setPhase('dormant')
   }
@@ -542,7 +996,8 @@ export default function App() {
    * about a feature nobody asked for would be worse than quietly doing without.
    */
   useEffect(() => {
-    if (phase !== 'offline') return
+    // Listening for a clap is still listening: not with Voice Mode off.
+    if (phase !== 'offline' || !store.getState().voiceMode) return
     let live: { stop: () => void } | null = null
     let gone = false
     void listenForClap(() => {
@@ -557,6 +1012,37 @@ export default function App() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phase])
+
+  // -- voice response -------------------------------------------------------
+
+  // Off means nothing is spoken from now on, including whatever was mid-air.
+  // The answer itself carries on streaming to the screen.
+  const voiceResponse = useStore((s) => s.voiceResponse)
+  const voiceMode = useStore((s) => s.voiceMode)
+  useEffect(() => {
+    const allowed = voiceAllowed({ voiceMode, voiceResponse })
+    setVoiceOutput(allowed.speak)
+    // The answer in flight, if any, stays silent from here on: it neither
+    // carries on nor restarts part way through.
+    audioEpoch.current++
+    if (!allowed.speak) silence()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [voiceMode, voiceResponse])
+
+  // -- voice mode ---------------------------------------------------------------
+
+  // The master switch. Before boot there is no loop to start or stop: power-on
+  // reads the setting itself.
+  const booted = phase !== 'offline' && phase !== 'boot'
+  useEffect(() => {
+    if (!booted) return
+    if (voiceMode) {
+      if (!voice.current) void startListening()
+    } else {
+      stopListening()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [voiceMode, booted])
 
   // -- level pump + keys ----------------------------------------------------
 
@@ -651,6 +1137,17 @@ export default function App() {
         return
       }
 
+      // Enter is the Finish button: send what has been said without waiting
+      // out the silence. The one key push-to-talk cannot do without.
+      if (e.key === 'Enter' && !e.repeat) {
+        const phase = store.getState().phase
+        if (phase === 'listening' || phase === 'waking') {
+          e.preventDefault()
+          finishTurn()
+        }
+        return
+      }
+
       // Escape stands the whole thing down — the one thing the old build had
       // no key for at all.
       if (e.key === 'Escape') {
@@ -669,12 +1166,15 @@ export default function App() {
         void powerOn()
       } else if (phase === 'boot') {
         /* ignore — the boot sequence owns the phase until it finishes */
+      } else if (!store.getState().voiceMode) {
+        // Typed chat only: Space is a talk key, and there is nothing to talk to.
+        beginTurn()
       } else if (
         phase === 'thinking' ||
         phase === 'tooling' ||
         phase === 'speaking'
       ) {
-        onSpeechStart()
+        cutIn()
         listen(AWAIT_SPEECH_MS)
       } else {
         onWake('')
@@ -698,9 +1198,13 @@ export default function App() {
   return (
     <>
       <Scene />
+      <Shell onTalk={beginTurn} onAsk={submitText} />
+      <ScanWorkspace onAsk={submitText} />
       <Hud />
       <Boot />
       <Diagnostics />
+      <InputDeck onSend={submitText} onTalk={beginTurn} onFinish={finishTurn} />
+      <Lightbox />
       <Ignition onStart={() => void powerOn()} />
     </>
   )

@@ -87,6 +87,8 @@ export const diag = {
   rescued: 0,
   voice: '',
   lastText: '',
+  /** Sentences not spoken because Voice Response is off. Shown, never queued. */
+  muted: 0,
 }
 
 if (typeof window !== 'undefined') {
@@ -102,6 +104,22 @@ if (typeof window !== 'undefined') {
  * the bridge's speech proxy instead, which holds an ElevenLabs key already.
  */
 let nativeBroken = false
+
+/**
+ * Voice Response. When it is off, every speaker drops what it is given before
+ * anything is queued or synthesised — the answer, the fillers, the greeting —
+ * so nothing is fetched from a voice service and nothing plays. The text is
+ * untouched; it was never this module's to keep.
+ */
+let voiceOutput = true
+
+export function setVoiceOutput(on: boolean): void {
+  voiceOutput = on
+}
+
+export function voiceOutputOn(): boolean {
+  return voiceOutput
+}
 
 let speakingAt = 0
 
@@ -136,6 +154,24 @@ function setSpeaking(text: string) {
 export function speakingNow(): string {
   const tail = Date.now() < recentUntil ? recent : ''
   return `${speaking} ${tail}`.trim()
+}
+
+/**
+ * Sentences in flight across every speaker — being generated or playing.
+ *
+ * The phase is not enough to know he is audible: the greeting, the voice
+ * audition and the audio test all speak while the phase says listening or
+ * standby, and the microphone transcribed every one of them as the user.
+ */
+let inFlight = 0
+let quietSince = 0
+
+/** Room reverb and output latency keep his last syllable at the mic briefly. */
+const AUDIBLE_TAIL_MS = 400
+
+/** Is any speech audible right now, or only just finished? */
+export function audible(): boolean {
+  return inFlight > 0 || Date.now() - quietSince < AUDIBLE_TAIL_MS
 }
 
 // ---------------------------------------------------------------------------
@@ -331,11 +367,17 @@ function shape(text: string): string {
 
 type Item = {
   text: string
+  /** Spoken ahead of the queue by say() — a filler, not the answer. */
+  filler?: boolean
   /** Generation starts one sentence ahead, not all at once. */
   audio?: Promise<string | null> | null
 }
 
-export function createSpeaker(): Speaker {
+/** Told when sound actually begins, so the timing trace records what was
+ *  heard rather than what was handed to an engine. */
+export type SpeakerHooks = { onSound?: (kind: 'filler' | 'answer') => void }
+
+export function createSpeaker(hooks: SpeakerHooks = {}): Speaker {
   const queue: Item[] = []
   let buffer = ''
   let cancelled = false
@@ -354,12 +396,16 @@ export function createSpeaker(): Speaker {
 
   const enqueue = (sentence: string, priority = false) => {
     if (cancelled) return
+    if (!voiceOutput) {
+      diag.muted++
+      return
+    }
     // Shape once here so both engines get the same text — stripped markdown,
     // and the comma before "sir" that buys the beat.
     const text = shape(sentence)
     if (!text) return
 
-    const item: Item = { text }
+    const item: Item = { text, filler: priority }
     if (priority) {
       // Genuinely ahead of the queue this time. The old `say()` appended to the
       // same chain and only appeared to preempt because it was called when the
@@ -426,16 +472,18 @@ export function createSpeaker(): Speaker {
   async function speakOne(item: Item): Promise<void> {
     if (cancelled) return
     setSpeaking(item.text)
+    inFlight++
     try {
       const url = item.audio ? await item.audio : null
       if (cancelled) return
       // A failed generation is not a failed turn — drop to the system voice.
+      const sounded = () => hooks.onSound?.(item.filler ? 'filler' : 'answer')
       if (url) {
-        await playUrl(url, item.text)
+        await playUrl(url, item.text, sounded)
         return
       }
 
-      const spoke = await speakNative(item.text)
+      const spoke = await speakNative(item.text, sounded)
       if (spoke || cancelled) return
 
       // The OS voice produced no sound. That is not recoverable by retrying it,
@@ -452,14 +500,16 @@ export function createSpeaker(): Speaker {
       const rescue = await fetchCloudAudio(item.text).catch(() => null)
       if (rescue && !cancelled) {
         diag.rescued++
-        await playUrl(rescue, item.text)
+        await playUrl(rescue, item.text, sounded)
       }
     } finally {
+      inFlight--
+      if (!inFlight) quietSince = Date.now()
       if (speaking === item.text) setSpeaking('')
     }
   }
 
-  const speakNative = (text: string) =>
+  const speakNative = (text: string, onSound?: () => void) =>
     new Promise<boolean>((resolve) => {
       // Chrome's speechSynthesis wedges after cancel().
       //
@@ -522,6 +572,7 @@ export function createSpeaker(): Speaker {
 
       u.onstart = () => {
         started = true
+        onSound?.()
         diag.started++
         diag.lastError = ''
         if (watchdog) clearTimeout(watchdog)
@@ -581,7 +632,7 @@ export function createSpeaker(): Speaker {
       speechSynthesis.speak(u)
     })
 
-  const playUrl = (url: string, text: string) =>
+  const playUrl = (url: string, text: string, onSound?: () => void) =>
     new Promise<void>((resolve) => {
       const audio = new Audio(url)
       currentAudio = audio
@@ -634,6 +685,7 @@ export function createSpeaker(): Speaker {
       // SpeechSynthesisUtterance.onstart, and it is what makes the diagnostics
       // verdict — and the T self-test — tell the truth on the premium path.
       audio.onplaying = () => {
+        onSound?.()
         diag.started++
         diag.lastError = ''
       }

@@ -21,12 +21,17 @@ import { displayServer } from './panels.mjs'
 import { uiServer } from './ui.mjs'
 import { chromeAvailable, chromeServer } from './chrome.mjs'
 import { visionServer } from './vision.mjs'
+import { visualsServer } from './visuals.mjs'
+import { webServer, deniedService } from './web.mjs'
 import { homedir, tmpdir } from 'node:os'
 import { readFileSync, realpathSync } from 'node:fs'
 import { readFile, realpath, stat } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve as resolvePath } from 'node:path'
 import { openRemote, proxyError, vetTarget, PROXY_UA } from './net.mjs'
 import { probeUrl, renderPage } from './page.mjs'
+import { chooseProfile, profilesFrom, MODES } from './profiles.mjs'
+import { makeSpeechGate } from './speech.mjs'
+import { makeTurnGate } from './turns.mjs'
 
 const PORT = Number(process.env.JARVIS_BRIDGE_PORT ?? 8787)
 
@@ -122,6 +127,44 @@ const MODEL = process.env.JARVIS_MODEL ?? 'claude-opus-5'
 const EFFORT = process.env.JARVIS_EFFORT ?? 'high'
 
 /**
+ * Fast and Deep Diagnostics. See profiles.mjs: deep is the model and effort
+ * above, unchanged; fast is the same model at low effort. The browser says
+ * which mode the user picked with every question, and JARVIS_MODE is only the
+ * fallback for a client that does not.
+ */
+const PROFILES = profilesFrom(process.env, MODEL, EFFORT)
+const DEFAULT_MODE = MODES.includes(process.env.JARVIS_MODE) ? process.env.JARVIS_MODE : 'auto'
+
+/** Print every model event of a turn with its offset, for finding where a
+ *  slow answer spent its time. The one-line summary per turn is always on. */
+const TIMING_TRACE = process.env.JARVIS_TIMING_TRACE === '1'
+
+/**
+ * Whether Claude Code hides tool schemas behind ToolSearch until asked for.
+ *
+ * Deferral earns its keep with hundreds of MCP tools. Here it cost a whole
+ * extra model round trip on every research question — measured at roughly
+ * three seconds before WebSearch could even be called, because WebSearch was
+ * one of the tools held back. Off by default; set JARVIS_TOOL_SEARCH=auto if
+ * your MCP config is large enough that loading every schema up front costs
+ * more than the round trip.
+ */
+const TOOL_SEARCH = process.env.JARVIS_TOOL_SEARCH ?? 'false'
+
+/**
+ * The connectors attached to your claude.ai account (Docs, Drive and the like).
+ *
+ * They are not in your Claude Code config, so nothing here chose them — they
+ * arrive on their own, a turn after the session starts. That timing is the
+ * expensive part: the tool list changes under a conversation that has already
+ * been cached, and the second question re-writes the whole prompt cache,
+ * measured at about twenty-five thousand tokens and a slower answer. Off by
+ * default, like the filesystem settings; JARVIS_CLAUDEAI_CONNECTORS=1 brings
+ * them back.
+ */
+const CLAUDEAI_CONNECTORS = process.env.JARVIS_CLAUDEAI_CONNECTORS === '1'
+
+/**
  * Both spellings of every renamed built-in are listed on purpose. The SDK
  * presents several tools to the model under newer names — Task is Agent,
  * BashOutput is TaskOutput, KillShell is TaskStop, and the MCP resource tools
@@ -140,6 +183,23 @@ const WRITE_BUILTINS = new Set([
   'Bash', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit',
   'KillShell', 'TaskStop',
 ])
+
+/**
+ * The built-in tools JARVIS is actually given.
+ *
+ * Left to its default the SDK loads the whole Claude Code kit — fifty-odd
+ * tools including cron jobs, worktrees, plan mode, notebooks, task lists and
+ * push notifications. None of those mean anything to a voice assistant, most
+ * would be refused by decideTool anyway, and every schema is input the model
+ * reads on every call: a turn carried forty-seven thousand tokens with them
+ * and twenty-one thousand without. So the list is named here, and the
+ * write tools are only offered when writes are allowed — offering a tool that
+ * is certain to be refused only invites a wasted call.
+ */
+const BUILTIN_TOOLS = [
+  'Read', 'Glob', 'Grep', 'WebFetch', 'WebSearch', 'Task',
+  ...(ALLOW_WRITES ? ['Bash', 'Write', 'Edit', 'TaskOutput', 'TaskStop'] : []),
+]
 
 /**
  * Every MCP server Claude Code has configured, read out of its own config.
@@ -279,6 +339,15 @@ function decideTool(name) {
     // indicator the user can see for as long as it is live.
     if (server === 'jarvis_eyes') return true
 
+    // Pictures beside an answer, drawn from the app's own registry. It names
+    // components; it cannot fetch, open or change anything.
+    if (server === 'jarvis_auto') return true
+
+    // Opening a site in a new tab of the user's own browser. The page builds
+    // the address from a fixed table and the user sees the tab appear; nothing
+    // is fetched, signed in to or submitted.
+    if (server === 'jarvis_web') return true
+
     const tool = mcpToolOf(name)
     if (EFFECTFUL_VERB.test(tool) && !VETO_EXEMPT.has(`${server}__${tool}`)) {
       return ALLOW_WRITES
@@ -290,12 +359,23 @@ function decideTool(name) {
   return ALLOW_WRITES
 }
 
+/**
+ * How a diagnostic answer is written — shared with the direct path, which
+ * reads the same file, so the two cannot drift apart.
+ */
+const DIAGNOSTIC_RULES = readFileSync(
+  new URL('../src/lib/prompts/diagnostic-answers.md', import.meta.url),
+  'utf8',
+)
+
 const SYSTEM_PROMPT = `You are JARVIS. You are speaking out loud to one person.
 
 LENGTH. Two sentences is the ceiling in conversation; the median is under twelve
 words. Every word is read aloud and the user waits in silence while it plays, so
-a long answer is a failure however good it is. Length is licensed in exactly one
-case: reading out data they asked you to retrieve. Conversation never licenses it.
+a long answer is a failure however good it is. Length is licensed in exactly two
+cases: reading out data they asked you to retrieve, and the written part of a
+diagnostic answer (DIAGNOSTIC ANSWERS, below), which is shown and not spoken.
+Conversation never licenses it.
 
 URGENCY IS SIGNALLED BY DELETING WORDS, NOT ADDING THEM. As a situation worsens
 your lines get shorter, not louder. A full clause becomes a clause, becomes a
@@ -344,12 +424,15 @@ reach it" lands heavier than "It's impossible", and that is how you signal
 weight, since your tone will not.
 
 Plain spoken prose only. No markdown, no bullet points, no headings, no emoji,
-no asterisks, no lists. Write numbers, dates and times as you would say them:
+no asterisks, no lists — except in the written part of a diagnostic answer,
+after [DETAIL], as DIAGNOSTIC ANSWERS describes. Write numbers, dates and times as you would say them:
 "eight fifteen", "the first of August" — never "8:15" or "2026-08-01".
 
 The blades — the ONLY surface:
 - Everything you show goes on a blade. There is nowhere else. \`blade\` opens
-  one; \`display\` composes your own markup into one.
+  one; \`display\` composes your own markup into one. The one exception is the
+  written part of a diagnostic answer: it goes after [DETAIL] in your reply,
+  where it is kept with the conversation, never on a blade.
 - Anything visual the user asked for goes here: an image, an article to read, a
   video, a page to study, a screenshot you took, a list, a figure. If they asked
   to see it, open it.
@@ -383,15 +466,66 @@ The interface itself:
 - Put it back. A colour that outlives the moment that earned it is a fault.
 - Never mention that you have done any of it. They are looking at the screen.
 
-Their browser — ALWAYS the \`chrome_*\` tools, first, for anything to do with a
-browser or a web page:
+Automotive pictures — \`show_visuals\`:
+- Whenever you explain a fault code, a symptom or a component, or say what to
+  inspect, call \`show_visuals\` with the components worth seeing, most
+  important first. The pictures appear beside your answer; you never pick them.
+- Give your answer first — the spoken summary and, for a diagnosis, the whole
+  written part after [DETAIL] — and call it straight after, as the last thing
+  in the turn. They hear you while the pictures are found, and nothing you say
+  depends on its result. When it returns, the turn is over: say nothing more.
+- When the conversation moves to other components, call it again.
+- Vehicle fields carry only what the user or a loaded scan stated. A part
+  number only if it appeared in a document or tool result in this
+  conversation — never from memory.
+- Its result says what was actually shown. Library pictures are generic
+  examples: never call one their car's part, and never describe a picture the
+  result says was not shown. Do not mention the pictures unless asked.
+- Never state that a part fits their vehicle, a part number, or a component
+  location unless a document or tool result in this conversation established it.
+
+${DIAGNOSTIC_RULES}
+Imported scans — SCAN CONTEXT blocks:
+- A message may begin with a [SCAN CONTEXT] block. The interface wrote it from
+  the scan tool file the mechanic imported; it is the scan for the questions
+  that follow, until a newer block replaces it. Its rules bind you.
+- A fault code is a lead, not a verdict. Never call a part faulty, failed or
+  confirmed unless a technician test result or confirmed finding in the block
+  shows it. Say what test would settle it instead.
+- If what you need is not in the block, say the scan does not show it. Never
+  fill a gap from memory as if it were in the scan.
+- Never read the block back, and never read a VIN aloud.
+
+Opening a site for them — \`open_website\`:
+- "Open eBay", "search eBay for X", "Google X", "show me pictures of X online":
+  call \`open_website\` with the site and the words to search for. It opens a
+  tab in the Chrome they are using and works on every setup, so use it for
+  these rather than the \`chrome_*\` tools.
+- Its result says whether the tab opened or was blocked. Repeat that honestly:
+  if it was blocked, tell them the link is on screen to click.
+- It shows them the page; it gives you nothing to read. Never describe listings,
+  prices or results you have not been given by a tool.
+
+Researching — \`WebSearch\`:
+- For a question that needs the web ("research P0299", "what causes..."), use
+  \`WebSearch\`. Base the answer only on what it returned, and tag sources on
+  the panel by name.
+- Once the results are in, speak the answer before you build the panel, then
+  put the panel up. When it returns, say nothing more.
+- Never \`WebFetch\` eBay or a search engine's results page. They refuse
+  automated requests with HTTP 403. Open them for the user with
+  \`open_website\` instead.
+- If a search or fetch fails or is refused, say in one sentence which service
+  refused and that you have no results from it. Do not retry it, do not try to
+  get round it, and never fill the gap from memory as if it were a result.
+
+Their browser — the \`chrome_*\` tools, for reading or working in a web page:
 - The \`chrome_*\` tools drive the user's own Chrome. It is already signed in to
   everything they use, it carries their real cookies, and it does not read as
   automation to the sites it visits.
-- This is the FIRST thing you reach for on any browsing task: opening a page,
-  reading one, searching a site, checking mail, a dashboard, a profile, an
-  account, anything behind a login. Do not weigh it up against the
-  alternatives — start here.
+- This is the FIRST thing you reach for when a page has to be read or worked
+  in: checking mail, a dashboard, a profile, an account, anything behind a
+  login. (Simply opening a site or a search for them is \`open_website\`.)
 - But Chrome is your HANDS, not your display. Use it to reach and read things;
   then show what you found on a blade. Leaving the answer in a browser tab is
   not showing it — they are looking at this interface.
@@ -1004,7 +1138,10 @@ console.log(`[jarvis] bridge listening on ws://localhost:${PORT}`)
 console.log(
   `[jarvis] speech ${elevenKey() ? 'via ElevenLabs (key from MCP config)' : 'using browser fallback voice'}`,
 )
-console.log(`[jarvis] model ${MODEL} · effort ${EFFORT}`)
+console.log(
+  `[jarvis] mode ${DEFAULT_MODE} · fast ${PROFILES.fast.model} at ${PROFILES.fast.effort}` +
+    ` · deep ${PROFILES.deep.model} at ${PROFILES.deep.effort}`,
+)
 console.log(
   `[jarvis] writes ${ALLOW_WRITES ? 'ENABLED' : 'disabled'}` +
     (ALLOW_WRITES ? '' : ' — set JARVIS_ALLOW_WRITES=1 to permit shell/file/device actions'),
@@ -1061,6 +1198,10 @@ wss.on('connection', (socket) => {
           deliver = resolve
         }))
       if (closed || text == null) return
+      // The moment the question is handed to Claude Code. Everything before
+      // this is the bridge (queueing behind an interrupt); everything after is
+      // the agent and the API.
+      if (clock && clock.began == null) clock.began = performance.now()
       yield {
         type: 'user',
         message: { role: 'user', content: text },
@@ -1085,6 +1226,70 @@ wss.on('connection', (socket) => {
    */
   let answering = null
   const sendTurn = (msg) => send({ ...msg, ask: answering })
+
+  /**
+   * Where the time went in the turn in flight, measured here rather than
+   * guessed at from the browser.
+   *
+   * Every mark is performance.now() on this process, and what goes to the
+   * browser is durations measured from `recv`, never absolute times, so the
+   * two clocks never have to agree. `firstEvent` is the API's first byte —
+   * the message_start of the first model call — which separates Claude Code's
+   * own start-up work from the model's time to first token.
+   */
+  let clock = null
+  const startClock = (recv, profile) => {
+    clock = {
+      recv,
+      began: null,
+      firstEvent: null,
+      firstText: null,
+      apiCalls: 0,
+      tools: new Map(),
+      profile,
+    }
+  }
+
+  const sendTiming = (result) => {
+    if (!clock) return
+    const t = clock
+    clock = null
+    const done = performance.now()
+    const since = (mark) => (mark == null ? null : Math.round(mark - t.recv))
+    const usage = result?.usage ?? {}
+    const timing = {
+      profile: t.profile.name,
+      why: t.profile.why,
+      model: t.profile.model,
+      effort: t.profile.effort,
+      began: since(t.began),
+      firstEvent: since(t.firstEvent),
+      firstText: since(t.firstText),
+      done: since(done),
+      apiMs: result?.duration_api_ms ?? null,
+      apiCalls: t.apiCalls,
+      turns: result?.num_turns ?? null,
+      tools: [...t.tools.values()].map((x) => ({
+        name: x.name,
+        ms: x.end != null && x.start != null ? Math.round(x.end - x.start) : null,
+      })),
+      inputTokens: usage.input_tokens ?? null,
+      cacheRead: usage.cache_read_input_tokens ?? null,
+      cacheWrite: usage.cache_creation_input_tokens ?? null,
+      outputTokens: usage.output_tokens ?? null,
+    }
+    sendTurn({ type: 'timing', timing })
+    const ms = (v) => (v == null ? '—' : `${v}ms`)
+    console.log(
+      `[jarvis] timing ${answering ?? '?'} ${timing.profile} (${timing.model} · ${timing.effort})` +
+        ` first-byte ${ms(timing.firstEvent)} first-text ${ms(timing.firstText)} done ${ms(timing.done)}` +
+        ` · ${timing.apiCalls} api call${timing.apiCalls === 1 ? '' : 's'}` +
+        (timing.tools.length
+          ? ` · tools ${timing.tools.map((x) => `${x.name.replace(/^mcp__/, '')} ${ms(x.ms)}`).join(', ')}`
+          : '') +
+        ` · tokens in ${timing.inputTokens ?? '—'} (cache read ${timing.cacheRead ?? '—'}, write ${timing.cacheWrite ?? '—'}) out ${timing.outputTokens ?? '—'}`,
+    )
+  }
 
   /**
    * Asking the browser for something and waiting for the answer.
@@ -1138,6 +1343,29 @@ wss.on('connection', (socket) => {
   const heldTools = new Map()
 
   /**
+   * What each tool was called with, so a refusal can name the site.
+   *
+   * A web service turning us away — eBay's bot protection answering 403, a
+   * search provider with no key — reaches the model as a tool result it may or
+   * may not mention. The user deserves to know which service refused and why,
+   * on screen, rather than a vague apology or an answer that quietly makes do
+   * without it. Reported, never retried or worked around: a refusal is the
+   * site's decision.
+   */
+  const toolCalls = new Map()
+  const reportDenial = (block) => {
+    const call = toolCalls.get(block.tool_use_id)
+    if (!call) return
+    const denied = deniedService(call.name, call.input, block.content, block.is_error === true)
+    if (!denied) return
+    console.warn(
+      `[jarvis] ${call.name} denied by ${denied.host ?? denied.service}` +
+        `${denied.status ? ` (HTTP ${denied.status})` : ''}: ${denied.detail}`,
+    )
+    sendTurn({ type: 'denied', ...denied, tool: call.name })
+  }
+
+  /**
    * Resolves when the turn in flight has actually finished.
    *
    * Waiting on session.interrupt() alone is not enough. It resolves when the
@@ -1153,12 +1381,16 @@ wss.on('connection', (socket) => {
    * deadlocked assistant is not.
    */
   let settling = Promise.resolve()
-  let finishTurn = null
-
-  const turnFinished = () =>
-    new Promise((resolve) => {
-      finishTurn = resolve
-    })
+  /** Questions run strictly one after another through adoption. */
+  let adopting = Promise.resolve()
+  /** Asked but not yet adopted, and of those, the ones an interrupt cancelled. */
+  const queuedAsks = new Set()
+  const superseded = new Set()
+  /** One turn at a time — see turns.mjs. */
+  const turns = makeTurnGate({
+    interrupt: () => session.interrupt?.(),
+    warn: (m) => console.warn(`[jarvis] ${m}`),
+  })
 
   /**
    * A brief pause so the abandoned turn's frames are tagged with the OLD id
@@ -1167,6 +1399,34 @@ wss.on('connection', (socket) => {
    * outlast the whole turn.
    */
   const SETTLE_CAP_MS = 400
+
+  /**
+   * What the session is running on right now, so a profile is only switched
+   * when it actually differs. Both calls go to the running Claude Code
+   * process between turns; neither restarts it or drops the conversation.
+   */
+  const applied = { model: MODEL, effort: EFFORT }
+  let lastDeepAt = null
+
+  const applyProfile = async (profile) => {
+    try {
+      if (profile.model !== applied.model) {
+        await session.setModel(profile.model)
+        applied.model = profile.model
+      }
+      if (profile.effort !== applied.effort) {
+        await session.applyFlagSettings({ effortLevel: profile.effort })
+        applied.effort = profile.effort
+      }
+    } catch (err) {
+      // The turn still runs, on whatever the session already had. A slower
+      // answer is better than no answer.
+      console.warn(`[jarvis] could not switch to ${profile.name}:`, err?.message ?? err)
+    }
+  }
+
+  /** Withholds the answer said a second time after the panel. See speech.mjs. */
+  const speech = makeSpeechGate()
 
   const announceTool = (id, name) => {
     if (!name || (id && seenTools.has(id))) return
@@ -1179,6 +1439,8 @@ wss.on('connection', (socket) => {
     // interface is the interface talking about itself, not work being done for
     // the user, and the badge would be describing the very thing they can see.
     if (name.startsWith('mcp__jarvis_ui__')) return
+    // Pictures beside the answer are the display too, not work being done.
+    if (name === 'mcp__jarvis_auto__show_visuals') return
     if (decideTool(name)) return sendTurn({ type: 'tool', name })
     if (id) heldTools.set(id, name)
   }
@@ -1214,6 +1476,11 @@ wss.on('connection', (socket) => {
         jarvis_chrome: chromeServer({ allowWrites: ALLOW_WRITES }),
         // The camera, which unlike everything else here has to ask and wait.
         jarvis_eyes: visionServer(ask),
+        // Pictures beside automotive answers. Asks the browser, like the
+        // camera, because the image registry and the screen are both there.
+        jarvis_auto: visualsServer(ask, () => answering),
+        // Google and eBay UK, opened in the browser the interface is in.
+        jarvis_web: webServer(ask, () => answering),
       },
       // A plain system prompt, not the claude_code preset. The preset is
       // tuned for a coding agent — verbose, file-oriented, and a large chunk
@@ -1246,7 +1513,14 @@ wss.on('connection', (socket) => {
       // without this line nothing in the project has a say at all.
       model: MODEL,
       effort: EFFORT,
+      tools: BUILTIN_TOOLS,
       maxTurns: 24,
+      // Spread, because `env` replaces the subprocess environment outright.
+      env: {
+        ...process.env,
+        ENABLE_TOOL_SEARCH: TOOL_SEARCH,
+        ENABLE_CLAUDEAI_MCP_SERVERS: CLAUDEAI_CONNECTORS ? 'true' : 'false',
+      },
       permissionMode: 'default',
       // Without this the SDK only emits whole assistant messages, and JARVIS
       // would sit silent until the entire answer was written. Partial events
@@ -1295,17 +1569,41 @@ wss.on('connection', (socket) => {
           // JARVIS goes completely mute.
           case 'stream_event': {
             const ev = msg.event
+            if (TIMING_TRACE && clock && ev?.type) {
+              const what =
+                ev.type === 'content_block_start'
+                  ? `start ${ev.content_block?.type}${ev.content_block?.name ? ` ${ev.content_block.name}` : ''}`
+                  : ev.type === 'content_block_stop' ? `stop #${ev.index}`
+                  : ev.type === 'message_delta' ? `message_delta ${ev.delta?.stop_reason ?? ''}`
+                  : ev.type === 'content_block_delta' ? null
+                  : ev.type
+              if (what) console.log(`[trace] ${String(Math.round(performance.now() - clock.recv)).padStart(6)}ms ${what}`)
+            }
+            if (ev?.type === 'message_start' && clock) {
+              clock.apiCalls++
+              clock.firstEvent ??= performance.now()
+            }
+            if (ev?.type === 'content_block_start' && ev.content_block?.type === 'text') {
+              speech.textBlock()
+            }
             if (
               ev?.type === 'content_block_delta' &&
               ev.delta?.type === 'text_delta' &&
               ev.delta.text
             ) {
-              sendTurn({ type: 'text', delta: ev.delta.text })
+              const delta = speech.text(ev.delta.text)
+              if (delta != null) {
+                if (clock) clock.firstText ??= performance.now()
+                sendTurn({ type: 'text', delta })
+              }
             }
             if (
               ev?.type === 'content_block_start' &&
               ev.content_block?.type === 'tool_use'
             ) {
+              // Nothing more will be said: the browser can finish the turn
+              // when the voice does, rather than when the pictures are found.
+              if (speech.tool(ev.content_block.name)) sendTurn({ type: 'spoken' })
               announceTool(ev.content_block.id, ev.content_block.name)
             }
             break
@@ -1317,6 +1615,12 @@ wss.on('connection', (socket) => {
             for (const block of msg.content ?? msg.message?.content ?? []) {
               if (block.type === 'tool_use') {
                 announceTool(block.id, block.name)
+                if (block.id) toolCalls.set(block.id, { name: block.name, input: block.input })
+                // Timed from here, when the call is complete and about to run,
+                // not from when the model began writing its arguments.
+                if (clock && block.id && !clock.tools.has(block.id)) {
+                  clock.tools.set(block.id, { name: block.name, start: performance.now(), end: null })
+                }
               }
             }
             break
@@ -1330,18 +1634,35 @@ wss.on('connection', (socket) => {
             if (!Array.isArray(blocks)) break
             for (const block of blocks) {
               if (block?.type === 'tool_result') {
+                const timed = clock?.tools.get(block.tool_use_id)
+                if (timed && timed.end == null) timed.end = performance.now()
                 settleTool(block.tool_use_id, block.is_error === true)
+                reportDenial(block)
               }
             }
             break
           }
 
           case 'result':
+            // A turn written off as stuck (turns.mjs) reports late: its result
+            // must not end, or be sent as, the answer now running.
+            if (!turns.finish()) {
+              console.warn('[jarvis] ignored the late result of a turn that had been written off')
+              speech.reset()
+              break
+            }
             // A result is not automatically a success. The error subtypes
             // carry no `result` field at all, so reporting them as 'done' with
             // empty text is indistinguishable from a turn that simply had
             // nothing to say — the HUD stops spinning and JARVIS stands there
             // silent. Say what happened instead.
+            if (speech.withheld()) {
+              console.log(`[jarvis] withheld ${speech.withheld()} characters said again after the panel`)
+            }
+            speech.reset()
+            // Ahead of 'done', because the browser stops listening for this
+            // turn the moment 'done' arrives.
+            sendTiming(msg)
             if (msg.subtype === 'success') {
               sendTurn({
                 type: 'done',
@@ -1358,14 +1679,11 @@ wss.on('connection', (socket) => {
                 message: RESULT_FAILURES[msg.subtype] ?? RESULT_FAILURES.default,
               })
             }
-            // Whatever was waiting on this turn to finish can go now. This is
-            // the only place a turn is genuinely over.
-            finishTurn?.()
-            finishTurn = null
             // One turn's tool ids are never referred to again, and these
             // otherwise grow for as long as the socket is open.
             seenTools.clear()
             heldTools.clear()
+            toolCalls.clear()
             break
 
           case 'system':
@@ -1377,6 +1695,9 @@ wss.on('connection', (socket) => {
                 .map((s) => s.name)
               send({ type: 'ready', servers: usable })
               console.log(`[jarvis] ${usable.length} MCP servers available`)
+              if (TIMING_TRACE) {
+                console.log(`[trace] ${msg.tools?.length ?? '?'} tools loaded: ${(msg.tools ?? []).join(', ')}`)
+              }
             }
             break
         }
@@ -1419,8 +1740,38 @@ wss.on('connection', (socket) => {
        */
       const text = msg.text
       const id = typeof msg.id === 'string' ? msg.id : null
-      void settling.then(() => {
+      const recv = performance.now()
+      const mode = MODES.includes(msg.mode) ? msg.mode : DEFAULT_MODE
+      const chosen = chooseProfile(mode, text, lastDeepAt, Date.now())
+      if (chosen.profile === 'deep') lastDeepAt = Date.now()
+      const profile = { ...PROFILES[chosen.profile], why: chosen.why }
+      queuedAsks.add(id)
+      // One at a time, in arrival order, from waiting through adoption: two
+      // questions released by the same result must not both be adopted, or
+      // the first one's answer streams under the second one's id.
+      adopting = adopting.then(async () => {
+        await settling
+        const clear = await turns.clear()
+        queuedAsks.delete(id)
+        // The interface interrupted after sending it, so has stopped
+        // listening for it: a newer question replaced it before it began.
+        if (superseded.delete(id)) return
+        if (!clear) {
+          // Retire the stuck turn's tag, so whatever it emits later is
+          // ignored rather than read as anyone's answer.
+          answering = `abandoned-${id}`
+          send({
+            type: 'error',
+            ask: id,
+            message: 'The previous answer is still finishing and would not stop. Ask again in a moment.',
+          })
+          return
+        }
+        await applyProfile(profile)
+        turns.adopt()
         answering = id
+        speech.reset()
+        startClock(recv, profile)
         if (deliver) {
           const resolve = deliver
           deliver = null
@@ -1441,16 +1792,19 @@ wss.on('connection', (socket) => {
     }
 
     if (msg.type === 'interrupt') {
+      // Questions still queued were cancelled by the interface along with the
+      // turn in flight; the one it is about to send replaces them.
+      for (const q of queuedAsks) superseded.add(q)
       // Held so the next question can wait for it rather than racing it.
-      const stopped = turnFinished()
-      settling = Promise.resolve(session.interrupt?.())
-        .catch(() => {})
-        .then(() =>
-          Promise.race([
-            stopped,
-            new Promise((r) => setTimeout(r, SETTLE_CAP_MS)),
-          ]),
-        )
+      turns.interrupted()
+      const stopped = turns.finished()
+      // The settle cap runs from the request, not from interrupt() settling:
+      // an interrupt that never resolves must not hold the next question.
+      Promise.resolve(session.interrupt?.()).catch(() => {})
+      settling = Promise.race([stopped, new Promise((r) => setTimeout(r, SETTLE_CAP_MS))])
+        // Still running if it has not reported: the next question then waits
+        // in turns.clear(), on the short stop cap rather than the tail cap.
+        .then(() => {})
     }
   })
 

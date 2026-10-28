@@ -1,0 +1,725 @@
+{
+  "schema_version": "1.0",
+  "collection_id": "jarvis-diagnostics-demo-ai-v1",
+  "created_date": "2026-10-26",
+  "description": "Generic AI-generated automotive component reference illustrations.",
+  "generation_failures": [],
+  "matching_policy": {
+    "generic_assets_must_not_satisfy_exact_vehicle_requests": true,
+    "on_excluded_intent": "return_no_generic_image",
+    "tags_are_candidate_terms_not_verified_fitment": true,
+    "display_ai_label": true
+  },
+  "images": [
+    {
+      "id": "jarvis-demo-turbocharger-ai-v1",
+      "status": "ready",
+      "file_path": "public/images/diagnostics/demo/turbocharger-ai-v1.png",
+      "public_url": "/images/diagnostics/demo/turbocharger-ai-v1.png",
+      "component_name": "Turbocharger",
+      "search_tags": [
+        "turbocharger",
+        "turbo",
+        "exhaust turbo",
+        "compressor housing"
+      ],
+      "description": "Generic turbocharger with compressor inlet and impeller, turbine housing and external wastegate actuator.",
+      "variant": "Wastegate-actuated exhaust turbocharger",
+      "alt_text": "AI-generated generic illustration: Generic turbocharger with compressor inlet and impeller, turbine housing and external wastegate actuator.",
+      "display_label": "AI-generated illustration \u2014 generic component reference",
+      "image_type": "ai_generated_realistic_technical_illustration",
+      "mime_type": "image/png",
+      "width": 1254,
+      "height": 1254,
+      "file_size_bytes": 2750225,
+      "sha256": "bf7e38ea3b20e8e2f1c85785b23fc21b1bd2baa9b4a2bbe9c846f31104d325f8",
+      "source": {
+        "method": "built_in_image_generation",
+        "tool": "image_gen.imagegen",
+        "model": null,
+        "model_note": "Underlying model was not exposed by the tool.",
+        "created_date": "2026-10-26",
+        "prompt_file": "public/images/diagnostics/demo/generation-prompts.json",
+        "prompt_id": "jarvis-demo-turbocharger-ai-v1",
+        "external_reference_images": []
+      },
+      "vehicle_specificity": {
+        "scope": "generic",
+        "manufacturer": null,
+        "model": null,
+        "engine": null,
+        "model_year": null,
+        "verified_fitment": false,
+        "verified_location": false
+      },
+      "matching": {
+        "allowed_intents": [
+          "generic_component_explanation",
+          "generic_component_appearance"
+        ],
+        "excluded_intents": [
+          "exact_vehicle_component_location",
+          "vehicle_specific_fitment",
+          "oem_diagram",
+          "connector_pinout",
+          "dimensions_or_specifications",
+          "repair_or_installation_procedure",
+          "fault_confirmation"
+        ],
+        "require_explicit_component_mention": true,
+        "fault_code_or_symptom_only_match": false,
+        "respect_variant": true
+      },
+      "known_limitations": [
+        "AI-generated generic reference illustration; fine details may be physically inaccurate.",
+        "No verified manufacturer, vehicle, engine, model year, fitment, dimensions or exact component location.",
+        "Not a photograph, authentic OEM drawing, diagnostic result or repair procedure.",
+        "Housing, impeller and actuator geometry are illustrative; not representative of every turbo or variable-geometry design."
+      ],
+      "quality_check": {
+        "method": "visual inspection",
+        "result": "Recognisable generic component, complete framing, dark background and readable embedded AI caption.",
+        "engineering_validation": false
+      }
+    },
+    {
+      "id": "jarvis-demo-charge-air-hose-ai-v1",
+      "status": "ready",
+      "file_path": "public/images/diagnostics/demo/charge-air-hose-ai-v1.png",
+      "public_url": "/images/diagnostics/demo/charge-air-hose-ai-v1.png",
+      "component_name": "Charge-air hose",
+      "search_tags": [
+        "charge-air hose",
+        "charge air hose",
+        "boost hose",
+        "intercooler hose",
+        "charge pipe hose"
+      ],
+      "description": "Generic black reinforced charge-air elbow hose with two open ends and metal band clamps.",
+      "variant": "Reinforced curved rubber hose with band clamps",
+      "alt_text": "AI-generated generic illustration: Generic black reinforced charge-air elbow hose with two open ends and metal band clamps.",
+      "display_label": "AI-generated illustration \u2014 generic component reference",
+      "image_type": "ai_generated_realistic_technical_illustration",
+      "mime_type": "image/png",
+      "width": 1254,
+      "height": 1254,
+      "file_size_bytes": 2344275,
+      "sha256": "0352aeab5728875498380622950ce4134a083f1ef598db7512216e0c0b6937d6",
+      "source": {
+        "method": "built_in_image_generation",
+        "tool": "image_gen.imagegen",
+        "model": null,
+        "model_note": "Underlying model was not exposed by the tool.",
+        "created_date": "2026-10-26",
+        "prompt_file": "public/images/diagnostics/demo/generation-prompts.json",
+        "prompt_id": "jarvis-demo-charge-air-hose-ai-v1",
+        "external_reference_images": []
+      },
+      "vehicle_specificity": {
+        "scope": "generic",
+        "manufacturer": null,
+        "model": null,
+        "engine": null,
+        "model_year": null,
+        "verified_fitment": false,
+        "verified_location": false
+      },
+      "matching": {
+        "allowed_intents": [
+          "generic_component_explanation",
+          "generic_component_appearance"
+        ],
+        "excluded_intents": [
+          "exact_vehicle_component_location",
+          "vehicle_specific_fitment",
+          "oem_diagram",
+          "connector_pinout",
+          "dimensions_or_specifications",
+          "repair_or_installation_procedure",
+          "fault_confirmation"
+        ],
+        "require_explicit_component_mention": true,
+        "fault_code_or_symptom_only_match": false,
+        "respect_variant": true
+      },
+      "known_limitations": [
+        "AI-generated generic reference illustration; fine details may be physically inaccurate.",
+        "No verified manufacturer, vehicle, engine, model year, fitment, dimensions or exact component location.",
+        "Not a photograph, authentic OEM drawing, diagnostic result or repair procedure.",
+        "Bend, reinforcement, clamp construction, diameter and pressure rating are not specified or verified."
+      ],
+      "quality_check": {
+        "method": "visual inspection",
+        "result": "Recognisable generic component, complete framing, dark background and readable embedded AI caption.",
+        "engineering_validation": false
+      }
+    },
+    {
+      "id": "jarvis-demo-intercooler-ai-v1",
+      "status": "ready",
+      "file_path": "public/images/diagnostics/demo/intercooler-ai-v1.png",
+      "public_url": "/images/diagnostics/demo/intercooler-ai-v1.png",
+      "component_name": "Intercooler",
+      "search_tags": [
+        "intercooler",
+        "charge-air cooler",
+        "charge air cooler",
+        "air-to-air intercooler"
+      ],
+      "description": "Generic aluminium intercooler with rectangular finned core, end tanks and two pipe connections.",
+      "variant": "Air-to-air finned intercooler",
+      "alt_text": "AI-generated generic illustration: Generic aluminium intercooler with rectangular finned core, end tanks and two pipe connections.",
+      "display_label": "AI-generated illustration \u2014 generic component reference",
+      "image_type": "ai_generated_realistic_technical_illustration",
+      "mime_type": "image/png",
+      "width": 1254,
+      "height": 1254,
+      "file_size_bytes": 2292052,
+      "sha256": "9c3b14caa645f55c8795b39e0f87a6956b6c0cfa2a14e40261aa73c310bc40a4",
+      "source": {
+        "method": "built_in_image_generation",
+        "tool": "image_gen.imagegen",
+        "model": null,
+        "model_note": "Underlying model was not exposed by the tool.",
+        "created_date": "2026-10-26",
+        "prompt_file": "public/images/diagnostics/demo/generation-prompts.json",
+        "prompt_id": "jarvis-demo-intercooler-ai-v1",
+        "external_reference_images": []
+      },
+      "vehicle_specificity": {
+        "scope": "generic",
+        "manufacturer": null,
+        "model": null,
+        "engine": null,
+        "model_year": null,
+        "verified_fitment": false,
+        "verified_location": false
+      },
+      "matching": {
+        "allowed_intents": [
+          "generic_component_explanation",
+          "generic_component_appearance"
+        ],
+        "excluded_intents": [
+          "exact_vehicle_component_location",
+          "vehicle_specific_fitment",
+          "oem_diagram",
+          "connector_pinout",
+          "dimensions_or_specifications",
+          "repair_or_installation_procedure",
+          "fault_confirmation"
+        ],
+        "require_explicit_component_mention": true,
+        "fault_code_or_symptom_only_match": false,
+        "respect_variant": true
+      },
+      "known_limitations": [
+        "AI-generated generic reference illustration; fine details may be physically inaccurate.",
+        "No verified manufacturer, vehicle, engine, model year, fitment, dimensions or exact component location.",
+        "Not a photograph, authentic OEM drawing, diagnostic result or repair procedure.",
+        "Fin pattern, core construction and mounting geometry are illustrative; not a coolant radiator or water-to-air cooler."
+      ],
+      "quality_check": {
+        "method": "visual inspection",
+        "result": "Recognisable generic component, complete framing, dark background and readable embedded AI caption.",
+        "engineering_validation": false
+      }
+    },
+    {
+      "id": "jarvis-demo-map-boost-pressure-sensor-ai-v1",
+      "status": "ready",
+      "file_path": "public/images/diagnostics/demo/map-boost-pressure-sensor-ai-v1.png",
+      "public_url": "/images/diagnostics/demo/map-boost-pressure-sensor-ai-v1.png",
+      "component_name": "MAP / boost pressure sensor",
+      "search_tags": [
+        "MAP sensor",
+        "manifold absolute pressure sensor",
+        "boost pressure sensor",
+        "intake pressure sensor"
+      ],
+      "description": "Generic black MAP / boost pressure sensor with mounting eye, O-ring probe and electrical socket.",
+      "variant": "Probe-mounted pressure sensor with O-ring and electrical socket",
+      "alt_text": "AI-generated generic illustration: Generic black MAP / boost pressure sensor with mounting eye, O-ring probe and electrical socket.",
+      "display_label": "AI-generated illustration \u2014 generic component reference",
+      "image_type": "ai_generated_realistic_technical_illustration",
+      "mime_type": "image/png",
+      "width": 1254,
+      "height": 1254,
+      "file_size_bytes": 2437273,
+      "sha256": "edae82e34cae748a73158c4553b4e0866c070580752e1cdfafb214d7311ef356",
+      "source": {
+        "method": "built_in_image_generation",
+        "tool": "image_gen.imagegen",
+        "model": null,
+        "model_note": "Underlying model was not exposed by the tool.",
+        "created_date": "2026-10-26",
+        "prompt_file": "public/images/diagnostics/demo/generation-prompts.json",
+        "prompt_id": "jarvis-demo-map-boost-pressure-sensor-ai-v1",
+        "external_reference_images": []
+      },
+      "vehicle_specificity": {
+        "scope": "generic",
+        "manufacturer": null,
+        "model": null,
+        "engine": null,
+        "model_year": null,
+        "verified_fitment": false,
+        "verified_location": false
+      },
+      "matching": {
+        "allowed_intents": [
+          "generic_component_explanation",
+          "generic_component_appearance"
+        ],
+        "excluded_intents": [
+          "exact_vehicle_component_location",
+          "vehicle_specific_fitment",
+          "oem_diagram",
+          "connector_pinout",
+          "dimensions_or_specifications",
+          "repair_or_installation_procedure",
+          "fault_confirmation"
+        ],
+        "require_explicit_component_mention": true,
+        "fault_code_or_symptom_only_match": false,
+        "respect_variant": true
+      },
+      "known_limitations": [
+        "AI-generated generic reference illustration; fine details may be physically inaccurate.",
+        "No verified manufacturer, vehicle, engine, model year, fitment, dimensions or exact component location.",
+        "Not a photograph, authentic OEM drawing, diagnostic result or repair procedure.",
+        "Pin count, pinout, pressure range and probe geometry are unverified; not a MAF sensor."
+      ],
+      "quality_check": {
+        "method": "visual inspection",
+        "result": "Recognisable generic component, complete framing, dark background and readable embedded AI caption.",
+        "engineering_validation": false
+      }
+    },
+    {
+      "id": "jarvis-demo-egr-valve-ai-v1",
+      "status": "ready",
+      "file_path": "public/images/diagnostics/demo/egr-valve-ai-v1.png",
+      "public_url": "/images/diagnostics/demo/egr-valve-ai-v1.png",
+      "component_name": "EGR valve",
+      "search_tags": [
+        "EGR valve",
+        "exhaust gas recirculation valve",
+        "electric EGR valve"
+      ],
+      "description": "Generic EGR valve with cast metal gas passage housing, flange and black electric actuator.",
+      "variant": "Electrically actuated EGR valve",
+      "alt_text": "AI-generated generic illustration: Generic EGR valve with cast metal gas passage housing, flange and black electric actuator.",
+      "display_label": "AI-generated illustration \u2014 generic component reference",
+      "image_type": "ai_generated_realistic_technical_illustration",
+      "mime_type": "image/png",
+      "width": 1254,
+      "height": 1254,
+      "file_size_bytes": 2589820,
+      "sha256": "f168d2bc90ede26b4048feecd8034ab4f2a525e2b5d949b783d0572d7bc5590e",
+      "source": {
+        "method": "built_in_image_generation",
+        "tool": "image_gen.imagegen",
+        "model": null,
+        "model_note": "Underlying model was not exposed by the tool.",
+        "created_date": "2026-10-26",
+        "prompt_file": "public/images/diagnostics/demo/generation-prompts.json",
+        "prompt_id": "jarvis-demo-egr-valve-ai-v1",
+        "external_reference_images": []
+      },
+      "vehicle_specificity": {
+        "scope": "generic",
+        "manufacturer": null,
+        "model": null,
+        "engine": null,
+        "model_year": null,
+        "verified_fitment": false,
+        "verified_location": false
+      },
+      "matching": {
+        "allowed_intents": [
+          "generic_component_explanation",
+          "generic_component_appearance"
+        ],
+        "excluded_intents": [
+          "exact_vehicle_component_location",
+          "vehicle_specific_fitment",
+          "oem_diagram",
+          "connector_pinout",
+          "dimensions_or_specifications",
+          "repair_or_installation_procedure",
+          "fault_confirmation"
+        ],
+        "require_explicit_component_mention": true,
+        "fault_code_or_symptom_only_match": false,
+        "respect_variant": true
+      },
+      "known_limitations": [
+        "AI-generated generic reference illustration; fine details may be physically inaccurate.",
+        "No verified manufacturer, vehicle, engine, model year, fitment, dimensions or exact component location.",
+        "Not a photograph, authentic OEM drawing, diagnostic result or repair procedure.",
+        "Porting and exposed stem geometry are illustrative; not an EGR cooler or all vacuum-actuated EGR designs."
+      ],
+      "quality_check": {
+        "method": "visual inspection",
+        "result": "Recognisable generic component, complete framing, dark background and readable embedded AI caption.",
+        "engineering_validation": false
+      }
+    },
+    {
+      "id": "jarvis-demo-oxygen-sensor-ai-v1",
+      "status": "ready",
+      "file_path": "public/images/diagnostics/demo/oxygen-sensor-ai-v1.png",
+      "public_url": "/images/diagnostics/demo/oxygen-sensor-ai-v1.png",
+      "component_name": "Oxygen sensor",
+      "search_tags": [
+        "oxygen sensor",
+        "lambda sensor",
+        "O2 sensor",
+        "exhaust oxygen sensor"
+      ],
+      "description": "Generic threaded lambda sensor with hex body, perforated protective tip, cable and connector.",
+      "variant": "Threaded oxygen sensor with attached lead",
+      "alt_text": "AI-generated generic illustration: Generic threaded lambda sensor with hex body, perforated protective tip, cable and connector.",
+      "display_label": "AI-generated illustration \u2014 generic component reference",
+      "image_type": "ai_generated_realistic_technical_illustration",
+      "mime_type": "image/png",
+      "width": 1254,
+      "height": 1254,
+      "file_size_bytes": 2430587,
+      "sha256": "c3634e717b2cb600fd1741feb56569e043fbcff9ba9210d6a78b080d142d8189",
+      "source": {
+        "method": "built_in_image_generation",
+        "tool": "image_gen.imagegen",
+        "model": null,
+        "model_note": "Underlying model was not exposed by the tool.",
+        "created_date": "2026-10-26",
+        "prompt_file": "public/images/diagnostics/demo/generation-prompts.json",
+        "prompt_id": "jarvis-demo-oxygen-sensor-ai-v1",
+        "external_reference_images": []
+      },
+      "vehicle_specificity": {
+        "scope": "generic",
+        "manufacturer": null,
+        "model": null,
+        "engine": null,
+        "model_year": null,
+        "verified_fitment": false,
+        "verified_location": false
+      },
+      "matching": {
+        "allowed_intents": [
+          "generic_component_explanation",
+          "generic_component_appearance"
+        ],
+        "excluded_intents": [
+          "exact_vehicle_component_location",
+          "vehicle_specific_fitment",
+          "oem_diagram",
+          "connector_pinout",
+          "dimensions_or_specifications",
+          "repair_or_installation_procedure",
+          "fault_confirmation"
+        ],
+        "require_explicit_component_mention": true,
+        "fault_code_or_symptom_only_match": false,
+        "respect_variant": true
+      },
+      "known_limitations": [
+        "AI-generated generic reference illustration; fine details may be physically inaccurate.",
+        "No verified manufacturer, vehicle, engine, model year, fitment, dimensions or exact component location.",
+        "Not a photograph, authentic OEM drawing, diagnostic result or repair procedure.",
+        "Wire count, pinout, thread size, sensing technology and upstream/downstream suitability are unverified."
+      ],
+      "quality_check": {
+        "method": "visual inspection",
+        "result": "Recognisable generic component, complete framing, dark background and readable embedded AI caption.",
+        "engineering_validation": false
+      }
+    },
+    {
+      "id": "jarvis-demo-fuel-injector-ai-v1",
+      "status": "ready",
+      "file_path": "public/images/diagnostics/demo/fuel-injector-ai-v1.png",
+      "public_url": "/images/diagnostics/demo/fuel-injector-ai-v1.png",
+      "component_name": "Fuel injector",
+      "search_tags": [
+        "fuel injector",
+        "diesel injector",
+        "common rail injector",
+        "common-rail diesel fuel injector"
+      ],
+      "description": "Generic long metal diesel fuel injector with nozzle, high-pressure fuel connection and electrical socket.",
+      "variant": "Common-rail diesel injector",
+      "alt_text": "AI-generated generic illustration: Generic long metal diesel fuel injector with nozzle, high-pressure fuel connection and electrical socket.",
+      "display_label": "AI-generated illustration \u2014 generic component reference",
+      "image_type": "ai_generated_realistic_technical_illustration",
+      "mime_type": "image/png",
+      "width": 1254,
+      "height": 1254,
+      "file_size_bytes": 1954110,
+      "sha256": "e4e51783e23435bb20cd542404a6f2e63e23621567d7b7d29d1d096cb1a8e688",
+      "source": {
+        "method": "built_in_image_generation",
+        "tool": "image_gen.imagegen",
+        "model": null,
+        "model_note": "Underlying model was not exposed by the tool.",
+        "created_date": "2026-10-26",
+        "prompt_file": "public/images/diagnostics/demo/generation-prompts.json",
+        "prompt_id": "jarvis-demo-fuel-injector-ai-v1",
+        "external_reference_images": []
+      },
+      "vehicle_specificity": {
+        "scope": "generic",
+        "manufacturer": null,
+        "model": null,
+        "engine": null,
+        "model_year": null,
+        "verified_fitment": false,
+        "verified_location": false
+      },
+      "matching": {
+        "allowed_intents": [
+          "generic_component_explanation",
+          "generic_component_appearance"
+        ],
+        "excluded_intents": [
+          "exact_vehicle_component_location",
+          "vehicle_specific_fitment",
+          "oem_diagram",
+          "connector_pinout",
+          "dimensions_or_specifications",
+          "repair_or_installation_procedure",
+          "fault_confirmation"
+        ],
+        "require_explicit_component_mention": true,
+        "fault_code_or_symptom_only_match": false,
+        "respect_variant": true
+      },
+      "known_limitations": [
+        "AI-generated generic reference illustration; fine details may be physically inaccurate.",
+        "No verified manufacturer, vehicle, engine, model year, fitment, dimensions or exact component location.",
+        "Not a photograph, authentic OEM drawing, diagnostic result or repair procedure.",
+        "Shows a diesel common-rail form, not a petrol port injector or all direct-injection designs. Nozzle holes, return connection and internal mechanism are not verified."
+      ],
+      "quality_check": {
+        "method": "visual inspection",
+        "result": "Recognisable generic component, complete framing, dark background and readable embedded AI caption.",
+        "engineering_validation": false
+      }
+    },
+    {
+      "id": "jarvis-demo-dpf-assembly-ai-v1",
+      "status": "ready",
+      "file_path": "public/images/diagnostics/demo/dpf-assembly-ai-v1.png",
+      "public_url": "/images/diagnostics/demo/dpf-assembly-ai-v1.png",
+      "component_name": "DPF assembly",
+      "search_tags": [
+        "DPF",
+        "DPF assembly",
+        "diesel particulate filter",
+        "particulate filter canister"
+      ],
+      "description": "Generic stainless steel DPF canister with inlet and outlet pipes and two pressure takeoff tubes.",
+      "variant": "Closed DPF exhaust canister",
+      "alt_text": "AI-generated generic illustration: Generic stainless steel DPF canister with inlet and outlet pipes and two pressure takeoff tubes.",
+      "display_label": "AI-generated illustration \u2014 generic component reference",
+      "image_type": "ai_generated_realistic_technical_illustration",
+      "mime_type": "image/png",
+      "width": 1254,
+      "height": 1254,
+      "file_size_bytes": 2162319,
+      "sha256": "f6e9835be65912cfb7f4fe8626e33d7c4fe1342fce4914f14eefb7ed71563bd4",
+      "source": {
+        "method": "built_in_image_generation",
+        "tool": "image_gen.imagegen",
+        "model": null,
+        "model_note": "Underlying model was not exposed by the tool.",
+        "created_date": "2026-10-26",
+        "prompt_file": "public/images/diagnostics/demo/generation-prompts.json",
+        "prompt_id": "jarvis-demo-dpf-assembly-ai-v1",
+        "external_reference_images": []
+      },
+      "vehicle_specificity": {
+        "scope": "generic",
+        "manufacturer": null,
+        "model": null,
+        "engine": null,
+        "model_year": null,
+        "verified_fitment": false,
+        "verified_location": false
+      },
+      "matching": {
+        "allowed_intents": [
+          "generic_component_explanation",
+          "generic_component_appearance"
+        ],
+        "excluded_intents": [
+          "exact_vehicle_component_location",
+          "vehicle_specific_fitment",
+          "oem_diagram",
+          "connector_pinout",
+          "dimensions_or_specifications",
+          "repair_or_installation_procedure",
+          "fault_confirmation"
+        ],
+        "require_explicit_component_mention": true,
+        "fault_code_or_symptom_only_match": false,
+        "respect_variant": true
+      },
+      "known_limitations": [
+        "AI-generated generic reference illustration; fine details may be physically inaccurate.",
+        "No verified manufacturer, vehicle, engine, model year, fitment, dimensions or exact component location.",
+        "Not a photograph, authentic OEM drawing, diagnostic result or repair procedure.",
+        "Closed exterior does not verify filter substrate or internal routing. Takeoff placement is illustrative; not evidence of a specific DOC/DPF/SCR arrangement."
+      ],
+      "quality_check": {
+        "method": "visual inspection",
+        "result": "Recognisable generic component, complete framing, dark background and readable embedded AI caption.",
+        "engineering_validation": false
+      }
+    },
+    {
+      "id": "jarvis-demo-brake-disc-caliper-ai-v1",
+      "status": "ready",
+      "file_path": "public/images/diagnostics/demo/brake-disc-caliper-ai-v1.png",
+      "public_url": "/images/diagnostics/demo/brake-disc-caliper-ai-v1.png",
+      "component_name": "Brake disc and caliper",
+      "search_tags": [
+        "brake disc",
+        "brake disk",
+        "brake rotor",
+        "brake caliper",
+        "disc brake assembly"
+      ],
+      "description": "Generic ventilated brake disc and grey floating caliper shown together without a wheel.",
+      "variant": "Ventilated rotor with floating caliper",
+      "alt_text": "AI-generated generic illustration: Generic ventilated brake disc and grey floating caliper shown together without a wheel.",
+      "display_label": "AI-generated illustration \u2014 generic component reference",
+      "image_type": "ai_generated_realistic_technical_illustration",
+      "mime_type": "image/png",
+      "width": 1254,
+      "height": 1254,
+      "file_size_bytes": 2775951,
+      "sha256": "6f3180cd87f467022f0adee374394a2b072bc064d6a3c0eee3fcc06aa41acdbc",
+      "source": {
+        "method": "built_in_image_generation",
+        "tool": "image_gen.imagegen",
+        "model": null,
+        "model_note": "Underlying model was not exposed by the tool.",
+        "created_date": "2026-10-26",
+        "prompt_file": "public/images/diagnostics/demo/generation-prompts.json",
+        "prompt_id": "jarvis-demo-brake-disc-caliper-ai-v1",
+        "external_reference_images": []
+      },
+      "vehicle_specificity": {
+        "scope": "generic",
+        "manufacturer": null,
+        "model": null,
+        "engine": null,
+        "model_year": null,
+        "verified_fitment": false,
+        "verified_location": false
+      },
+      "matching": {
+        "allowed_intents": [
+          "generic_component_explanation",
+          "generic_component_appearance"
+        ],
+        "excluded_intents": [
+          "exact_vehicle_component_location",
+          "vehicle_specific_fitment",
+          "oem_diagram",
+          "connector_pinout",
+          "dimensions_or_specifications",
+          "repair_or_installation_procedure",
+          "fault_confirmation"
+        ],
+        "require_explicit_component_mention": true,
+        "fault_code_or_symptom_only_match": false,
+        "respect_variant": true
+      },
+      "known_limitations": [
+        "AI-generated generic reference illustration; fine details may be physically inaccurate.",
+        "No verified manufacturer, vehicle, engine, model year, fitment, dimensions or exact component location.",
+        "Not a photograph, authentic OEM drawing, diagnostic result or repair procedure.",
+        "Bolt pattern, caliper construction, pad geometry and mounting relationship are illustrative; not an assembly or servicing guide."
+      ],
+      "quality_check": {
+        "method": "visual inspection",
+        "result": "Recognisable generic component, complete framing, dark background and readable embedded AI caption.",
+        "engineering_validation": false
+      }
+    },
+    {
+      "id": "jarvis-demo-alternator-ai-v1",
+      "status": "ready",
+      "file_path": "public/images/diagnostics/demo/alternator-ai-v1.png",
+      "public_url": "/images/diagnostics/demo/alternator-ai-v1.png",
+      "component_name": "Alternator",
+      "search_tags": [
+        "alternator",
+        "automotive alternator",
+        "charging alternator"
+      ],
+      "description": "Generic alternator with ventilated aluminium housing, visible copper windings and multi-groove pulley.",
+      "variant": "Belt-driven alternator with multi-groove pulley",
+      "alt_text": "AI-generated generic illustration: Generic alternator with ventilated aluminium housing, visible copper windings and multi-groove pulley.",
+      "display_label": "AI-generated illustration \u2014 generic component reference",
+      "image_type": "ai_generated_realistic_technical_illustration",
+      "mime_type": "image/png",
+      "width": 1254,
+      "height": 1254,
+      "file_size_bytes": 2727873,
+      "sha256": "c7ff2235e51ef815f479f05c7ab695762b6e43ec94ba9bf3a189ab246eb36113",
+      "source": {
+        "method": "built_in_image_generation",
+        "tool": "image_gen.imagegen",
+        "model": null,
+        "model_note": "Underlying model was not exposed by the tool.",
+        "created_date": "2026-10-26",
+        "prompt_file": "public/images/diagnostics/demo/generation-prompts.json",
+        "prompt_id": "jarvis-demo-alternator-ai-v1",
+        "external_reference_images": []
+      },
+      "vehicle_specificity": {
+        "scope": "generic",
+        "manufacturer": null,
+        "model": null,
+        "engine": null,
+        "model_year": null,
+        "verified_fitment": false,
+        "verified_location": false
+      },
+      "matching": {
+        "allowed_intents": [
+          "generic_component_explanation",
+          "generic_component_appearance"
+        ],
+        "excluded_intents": [
+          "exact_vehicle_component_location",
+          "vehicle_specific_fitment",
+          "oem_diagram",
+          "connector_pinout",
+          "dimensions_or_specifications",
+          "repair_or_installation_procedure",
+          "fault_confirmation"
+        ],
+        "require_explicit_component_mention": true,
+        "fault_code_or_symptom_only_match": false,
+        "respect_variant": true
+      },
+      "known_limitations": [
+        "AI-generated generic reference illustration; fine details may be physically inaccurate.",
+        "No verified manufacturer, vehicle, engine, model year, fitment, dimensions or exact component location.",
+        "Not a photograph, authentic OEM drawing, diagnostic result or repair procedure.",
+        "Pulley grooves, electrical terminals, winding geometry, voltage and current rating are unverified; not a starter motor."
+      ],
+      "quality_check": {
+        "method": "visual inspection",
+        "result": "Recognisable generic component, complete framing, dark background and readable embedded AI caption.",
+        "engineering_validation": false
+      }
+    }
+  ]
+}

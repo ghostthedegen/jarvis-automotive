@@ -199,8 +199,10 @@ web render properly here, and describing an image you are holding the URL of is
 a worse answer than putting it on the screen. If it came back with a video,
 embed it so it plays.
 
-Call it BEFORE or WHILE you speak, so the panel is up as you start talking.
-Never read a panel aloud — say what it means, not what it contains. Speaking
+When the panel goes with a spoken answer, say the answer first and call this
+straight after it: composing a panel takes seconds, and they should be hearing
+you while it is built, not waiting in silence for it. It lands while you are
+still speaking. When it returns, say nothing more. Never read a panel aloud — say what it means, not what it contains. Speaking
 stays one or two sentences even when the panel is dense.
 
 ${DESIGN_SYSTEM}`

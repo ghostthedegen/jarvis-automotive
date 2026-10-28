@@ -1,5 +1,6 @@
 import Anthropic from '@anthropic-ai/sdk'
 import { env, MODEL, FAST_MODE, SYSTEM_PROMPT, activeServers } from '../config'
+import type { BridgeTiming } from './timing'
 
 /**
  * The Claude API supports CORS, so the browser can talk to it directly — no
@@ -19,6 +20,11 @@ export type AskHandlers = {
   onText: (delta: string) => void
   /** Fires when Claude starts running a remote tool. */
   onTool: (name: string) => void
+  /** The bridge's own measurements of the turn, just before it ends. Bridge only. */
+  onTiming?: (timing: BridgeTiming) => void
+  /** The turn has truly ended on the bridge, after ask() had already returned
+   *  early (see 'spoken' in bridge.ts). Bridge only. */
+  onSettled?: () => void
 }
 
 /** The stream for the turn in flight, so a barge-in can abort it. Without this

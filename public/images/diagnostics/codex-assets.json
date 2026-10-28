@@ -1,0 +1,102 @@
+[
+  {
+    "file": "turbocharger-generic.png",
+    "component": "Turbocharger",
+    "prompt": "Use case: scientific-educational\nAsset type: JARVIS Automotive generic component illustration.\nSubject: A generic exhaust-driven turbocharger, three-quarter view, with compressor housing, turbine housing and centre bearing housing clearly visible.\nStyle: Clean accurate technical illustration, even studio lighting, isolated and centred on a neutral near-black background. Square 1024 x 1024 composition, entire component visible with comfortable margins.\nConstraints: Generic unbranded design only; do not depict or imitate any specific manufacturer part or styling (including BMW, VAG, Garrett, BorgWarner or Bosch). No engine bay, no installed context or implied mounting location. No text, labels, arrows, logos, brand names, part numbers or watermarks.",
+    "generator": "image_gen.imagegen",
+    "createdAt": "2026-10-26T17:08:38.466Z",
+    "bytes": 1722293,
+    "width": 1024,
+    "height": 1024
+  },
+  {
+    "file": "vnt-actuator-generic.png",
+    "component": "VNT actuator",
+    "prompt": "Use case: scientific-educational\nAsset type: JARVIS Automotive generic component illustration.\nSubject: A generic variable-geometry (VNT/VGT) turbo actuator with its linkage arm, close-up.\nStyle: Clean accurate technical illustration, even studio lighting, isolated and centred on a neutral near-black background. Square 1024 x 1024 composition, entire component visible with comfortable margins.\nConstraints: Generic unbranded design only; do not depict or imitate any specific manufacturer part or styling (including BMW, VAG, Garrett, BorgWarner or Bosch). No engine bay, no installed context or implied mounting location. No text, labels, arrows, logos, brand names, part numbers or watermarks.",
+    "generator": "image_gen.imagegen",
+    "createdAt": "2026-10-26T17:07:25.357Z",
+    "bytes": 1173261,
+    "width": 1024,
+    "height": 1024
+  },
+  {
+    "file": "boost-pressure-sensor-generic.png",
+    "component": "Boost pressure sensor",
+    "prompt": "Use case: scientific-educational\nAsset type: JARVIS Automotive generic component illustration.\nSubject: A generic boost/MAP pressure sensor with its electrical connector, pressure probe and mounting flange.\nStyle: Clean accurate technical illustration, even studio lighting, isolated and centred on a neutral near-black background. Square 1024 x 1024 composition, entire component visible with comfortable margins.\nConstraints: Generic unbranded design only; do not depict or imitate any specific manufacturer part or styling (including BMW, VAG, Garrett, BorgWarner or Bosch). No engine bay, no installed context or implied mounting location. No text, labels, arrows, logos, brand names, part numbers or watermarks.",
+    "generator": "image_gen.imagegen",
+    "createdAt": "2026-10-26T17:07:47.752Z",
+    "bytes": 1220592,
+    "width": 1024,
+    "height": 1024
+  },
+  {
+    "file": "intercooler-boost-hoses-generic.png",
+    "component": "Intercooler and boost hoses",
+    "prompt": "Use case: scientific-educational\nAsset type: JARVIS Automotive generic component illustration.\nSubject: A generic front-mount intercooler with finned rectangular charge-air heat exchanger, end tanks, charge-air boost hoses and metal hose clamps, shown as an isolated component assembly.\nStyle: Clean accurate technical illustration, even studio lighting, isolated and centred on a neutral near-black background. Square 1024 x 1024 composition, entire component visible with comfortable margins.\nConstraints: Generic unbranded design only; do not depict or imitate any specific manufacturer part or styling (including BMW, VAG, Garrett, BorgWarner or Bosch). No engine bay, no installed context or implied mounting location. No text, labels, arrows, logos, brand names, part numbers or watermarks.",
+    "generator": "image_gen.imagegen",
+    "createdAt": "2026-10-26T17:08:26.972Z",
+    "bytes": 1287196,
+    "width": 1024,
+    "height": 1024
+  },
+  {
+    "file": "egr-valve-generic.png",
+    "component": "EGR valve",
+    "prompt": "Use case: scientific-educational\nAsset type: JARVIS Automotive generic component illustration.\nSubject: A generic electronically actuated EGR valve with visible metal valve body, gas ports, actuator housing and electrical connector.\nStyle: Clean accurate technical illustration, even studio lighting, isolated and centred on a neutral near-black background. Square 1024 x 1024 composition, entire component visible with comfortable margins.\nConstraints: Generic unbranded design only; do not depict or imitate any specific manufacturer part or styling (including BMW, VAG, Garrett, BorgWarner or Bosch). No engine bay, no installed context or implied mounting location. No text, labels, arrows, logos, brand names, part numbers or watermarks.",
+    "generator": "image_gen.imagegen",
+    "createdAt": "2026-10-26T17:09:06.262Z",
+    "bytes": 1607114,
+    "width": 1024,
+    "height": 1024
+  },
+  {
+    "file": "egr-cooler-generic.png",
+    "component": "EGR cooler",
+    "prompt": "Use case: scientific-educational\nAsset type: JARVIS Automotive generic component illustration.\nSubject: A generic EGR cooler, a tube-type metal heat exchanger body with exhaust inlet and outlet and separate coolant pipes.\nStyle: Clean accurate technical illustration, even studio lighting, isolated and centred on a neutral near-black background. Square 1024 x 1024 composition, entire component visible with comfortable margins.\nConstraints: Generic unbranded design only; do not depict or imitate any specific manufacturer part or styling (including BMW, VAG, Garrett, BorgWarner or Bosch). No engine bay, no installed context or implied mounting location. No text, labels, arrows, logos, brand names, part numbers or watermarks.",
+    "generator": "image_gen.imagegen",
+    "createdAt": "2026-10-26T17:09:38.579Z",
+    "bytes": 1343601,
+    "width": 1024,
+    "height": 1024
+  },
+  {
+    "file": "maf-sensor-generic.png",
+    "component": "Mass air flow sensor",
+    "prompt": "Use case: scientific-educational\nAsset type: JARVIS Automotive generic component illustration.\nSubject: A generic mass air flow sensor in a short intake duct section, with sensor module and electrical connector clearly visible.\nStyle: Clean accurate technical illustration, even studio lighting, isolated and centred on a neutral near-black background. Square 1024 x 1024 composition, entire component visible with comfortable margins.\nConstraints: Generic unbranded design only; do not depict or imitate any specific manufacturer part or styling (including BMW, VAG, Garrett, BorgWarner or Bosch). No engine bay, no installed context or implied mounting location. No text, labels, arrows, logos, brand names, part numbers or watermarks.",
+    "generator": "image_gen.imagegen",
+    "createdAt": "2026-10-26T17:10:15.883Z",
+    "bytes": 1471861,
+    "width": 1024,
+    "height": 1024
+  },
+  {
+    "file": "dpf-generic.png",
+    "component": "Diesel particulate filter",
+    "prompt": "Use case: scientific-educational\nAsset type: JARVIS Automotive generic component illustration.\nSubject: A generic diesel particulate filter canister with inlet and outlet exhaust necks and two pressure-sensor tapping pipes, one upstream and one downstream of the filter.\nStyle: Clean accurate technical illustration, even studio lighting, isolated and centred on a neutral near-black background. Square 1024 x 1024 composition, entire component visible with comfortable margins.\nConstraints: Generic unbranded design only; do not depict or imitate any specific manufacturer part or styling (including BMW, VAG, Garrett, BorgWarner or Bosch). No engine bay, no installed context or implied mounting location. No text, labels, arrows, logos, brand names, part numbers or watermarks.",
+    "generator": "image_gen.imagegen",
+    "createdAt": "2026-10-26T17:10:49.080Z",
+    "bytes": 1242384,
+    "width": 1024,
+    "height": 1024
+  },
+  {
+    "file": "dpf-pressure-sensor-generic.png",
+    "component": "DPF differential pressure sensor",
+    "prompt": "Use case: scientific-educational\nAsset type: JARVIS Automotive generic component illustration.\nSubject: A generic DPF differential pressure sensor with exactly two clearly visible hose nipples and an electrical connector, close-up.\nStyle: Clean accurate technical illustration, even studio lighting, isolated and centred on a neutral near-black background. Square 1024 x 1024 composition, entire component visible with comfortable margins.\nConstraints: Generic unbranded design only; do not depict or imitate any specific manufacturer part or styling (including BMW, VAG, Garrett, BorgWarner or Bosch). No engine bay, no installed context or implied mounting location. No text, labels, arrows, logos, brand names, part numbers or watermarks.",
+    "generator": "image_gen.imagegen",
+    "createdAt": "2026-10-26T17:11:10.885Z",
+    "bytes": 1266254,
+    "width": 1024,
+    "height": 1024
+  },
+  {
+    "file": "glow-plug-generic.png",
+    "component": "Diesel glow plug",
+    "prompt": "Use case: scientific-educational\nAsset type: JARVIS Automotive generic component illustration.\nSubject: A single generic diesel glow plug with a long slim heating tip, threaded metal body, hexagonal wrench section and electrical terminal. Show the whole glow plug diagonally across the square.\nStyle: Clean accurate technical illustration, even studio lighting, isolated and centred on a neutral near-black background. Square 1024 x 1024 composition, entire component visible with comfortable margins.\nConstraints: Generic unbranded design only; do not depict or imitate any specific manufacturer part or styling (including BMW, VAG, Garrett, BorgWarner or Bosch). No engine bay, no installed context or implied mounting location. No text, labels, arrows, logos, brand names, part numbers or watermarks.",
+    "generator": "image_gen.imagegen",
+    "createdAt": "2026-10-26T17:11:38.925Z",
+    "bytes": 991629,
+    "width": 1024,
+    "height": 1024
+  }
+]

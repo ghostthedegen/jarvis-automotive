@@ -1,0 +1,2 @@
+# PDFs are binary: their xref tables need trailing spaces, which git would flag.
+*.pdf binary
