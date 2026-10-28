@@ -7,6 +7,8 @@ import type {
   SourceRef,
   VehicleInfo,
 } from './types'
+import { parseNumber } from './numbers'
+import { SeriesBuilder, buildLong, parseStamp, type LongEntry, type SeriesResult } from './series'
 
 /**
  * Reading a scan tool's report into codes, readings and vehicle facts.
@@ -107,21 +109,16 @@ const COL: Record<string, RegExp> = {
   range: /^(?:range|reference(?: range| value)?|standard(?: value| range)?|normal range|spec(?:ification)?|limits?|min ?[-–/] ?max)$/i,
   min: /^(?:min(?:imum)?)$/i,
   max: /^(?:max(?:imum)?)$/i,
-  time: /^(?:time|timestamp|elapsed|time ?[([]?(?:s|ms|sec)[)\]]?|t ?[([]s[)\]])$/i,
+  // "Time (s)", "Time_s", "Timestamp [ms]", "Elapsed time". Not "Date/Time":
+  // that is a report label far more often than a recording's time column.
+  time: /^(?:time|timestamp|time ?stamp|elapsed(?: time)?|sample time|relative time|t)(?:\s*[_ ]?\s*[([]?\s*(?:s|ms|sec|secs|seconds|min)\s*[)\]]?)?$/i,
 }
 
 // ----------------------------------------------------------------- helpers
 
 const clean = (s: string) => s.replace(/\s+/g, ' ').trim()
 
-/** Read a printed number without guessing which locale wrote it. */
-export function parseNumber(raw: string): number | null {
-  const s = raw.trim()
-  if (/^[-+]?\d{1,3}(?:,\d{3})+(?:\.\d+)?$/.test(s)) return Number(s.replace(/,/g, ''))
-  if (/^[-+]?\d+,\d+$/.test(s)) return Number(s.replace(',', '.'))
-  if (/^[-+]?(?:\d+\.?\d*|\.\d+)$/.test(s)) return Number(s)
-  return null
-}
+export { parseNumber }
 
 /** "13.8 V", "85°C", "-2.5%" -> number and unit, or null if it does not start with a number. */
 function splitValue(raw: string): { numeric: number; unit: string; num: string } | null {
@@ -216,10 +213,12 @@ function headerOf(cells: string[]): Columns | null {
   if (name !== undefined && idx.value !== undefined) {
     return {
       kind: 'live', name, value: idx.value, unit: idx.unit, range: idx.range,
-      min: idx.min, max: idx.max, module: idx.module,
+      min: idx.min, max: idx.max, module: idx.module, time: idx.time,
     }
   }
-  if (idx.time !== undefined && cells.length >= 2) return { kind: 'series', time: idx.time }
+  // A time column and at least one named channel: "Time,14:05" is a label, not a table.
+  const named = cells.some((c, i) => i !== idx.time && /[a-z]/i.test(c) && parseStamp(c) == null)
+  if (idx.time !== undefined && cells.length >= 2 && named) return { kind: 'series', time: idx.time }
   return null
 }
 
@@ -246,6 +245,7 @@ export function parseRows({ fileName, kind, rows, sample = false, now = Date.now
     redact: [],
     dtcs: [],
     measurements: [],
+    recordings: [],
     clearSystems: [],
     warnings: [],
     rowCount: 0,
@@ -263,7 +263,9 @@ export function parseRows({ fileName, kind, rows, sample = false, now = Date.now
   /** Under a freeze-frame heading: readings are the snapshot from when a code set. */
   let freeze = false
   let cols: Columns | null = null
-  let series: { header: Row; names: { name: string; unit: string; col: number }[]; values: number[][]; raw: string[]; first: number; last: number } | null = null
+  let series: SeriesBuilder | null = null
+  /** A long-format table (Time, Parameter, Value) being collected. */
+  let long: { header: Row; timeHeader: string; entries: LongEntry[]; badTime: number[] } | null = null
   const seen = new Set<string>()
   let merged = 0
   let unread = 0
@@ -354,29 +356,18 @@ export function parseRows({ fileName, kind, rows, sample = false, now = Date.now
     })
   }
 
+  const keep = (res: SeriesResult | null) => {
+    if (!res) return
+    report.recordings!.push(res.recording)
+    report.measurements.push(...res.summaries)
+  }
+
+  /** A table ended: a time series becomes a recording, and one reading per channel. */
   const finishSeries = () => {
-    if (!series) return
-    const s = series
+    if (series) keep(series.finish(module))
     series = null
-    s.names.forEach((col, i) => {
-      const vals = s.values[i]
-      if (!vals.length) return
-      report.measurements.push({
-        name: col.name,
-        value: s.raw[i],
-        numeric: vals[vals.length - 1],
-        unit: col.unit,
-        range: null,
-        outOfRange: null,
-        samples: { count: vals.length, min: Math.min(...vals), max: Math.max(...vals) },
-        module,
-        source: {
-          file: fileName,
-          line: s.header.line,
-          raw: `${clean(s.header.cells[col.col])} — ${vals.length} samples, rows ${s.first}–${s.last}; value shown is the last sample`,
-        },
-      })
-    })
+    if (long) keep(buildLong(fileName, long.header, long.timeHeader, long.entries, module, long.badTime))
+    long = null
   }
 
   for (const row of rows) {
@@ -405,18 +396,9 @@ export function parseRows({ fileName, kind, rows, sample = false, now = Date.now
         labelledPairs(x).some(([l]) => labelOf(l, CUSTOMER_LABELS) || labelOf(l, VEHICLE_LABELS) === 'vin'),
     )
     if (series && !personalRow) {
-      const t = cells[cols?.time ?? 0]
-      if (t && parseNumber(t) != null) {
-        series.names.forEach((col, i) => {
-          const n = parseNumber(cells[col.col] ?? '')
-          if (n != null) {
-            series!.values[i].push(n)
-            series!.raw[i] = cells[col.col]
-          }
-        })
-        series.last = row.line
-        continue
-      }
+      // A sample, a units row, or a damaged row inside the table (listed in
+      // the recording's issues); anything else ends the table.
+      if ((series as SeriesBuilder).add(row, cells) !== 'end') continue
       finishSeries()
       cols = null
     }
@@ -424,14 +406,15 @@ export function parseRows({ fileName, kind, rows, sample = false, now = Date.now
     // --- a table header --------------------------------------------------------
     const header = headerOf(cells)
     if (header) {
+      finishSeries()
       cols = header
       if (header.kind === 'series') {
-        const names = cells
-          .map((c, col) => ({ ...unitFromName(c), col }))
-          .filter((c) => c.col !== header.time && c.name)
-        series = { header: row, names, values: names.map(() => []), raw: names.map(() => ''), first: row.line + 1, last: row.line }
+        series = new SeriesBuilder(fileName, row, cells, header.time!)
         section = 'live'
       } else {
+        if (header.kind === 'live' && header.time !== undefined) {
+          long = { header: row, timeHeader: cells[header.time], entries: [], badTime: [] }
+        }
         section = header.kind === 'dtc' ? 'dtc' : 'live'
         if (header.kind === 'dtc') freeze = false
       }
@@ -527,6 +510,16 @@ export function parseRows({ fileName, kind, rows, sample = false, now = Date.now
       const mod = cols.module !== undefined ? cells[cols.module] || module : module
       const name = cells[cols.name!] ?? ''
       const value = cells[cols.value!] ?? ''
+      // Long format: one reading per row, with its time. Becomes a recording.
+      if (long && cols.time !== undefined && name) {
+        if (parseStamp(cells[cols.time] ?? '')) {
+          long.entries.push({ line: row.line, time: cells[cols.time], name, value, unit: cols.unit !== undefined ? cells[cols.unit] ?? '' : '' })
+        } else {
+          // A reading with no time cannot be placed in the recording; it is listed, not read as a one-off value.
+          long.badTime.push(row.line)
+        }
+        continue
+      }
       let unit = cols.unit !== undefined ? cells[cols.unit] : ''
       let nm = name
       if (!unit) ({ name: nm, unit } = unitFromName(name))
@@ -587,6 +580,10 @@ export function parseRows({ fileName, kind, rows, sample = false, now = Date.now
   if (!report.vehicle.vin) w.push('No VIN was found in the file.')
   if (!report.vehicle.make && !report.vehicle.model) w.push('The make and model were not stated in the file.')
   if (!report.measurements.length) w.push('No live data or sensor readings were found.')
+  for (const rec of report.recordings!) {
+    const span = rec.lines.length ? `rows ${rec.lines[0]}–${rec.lines[rec.lines.length - 1]}` : `row ${rec.headerLine}`
+    for (const issue of rec.issues) w.push(`Live data (${span}): ${issue}`)
+  }
   const unitless = report.measurements.filter((m) => m.numeric != null && !m.unit).length
   if (unitless) w.push(`${unitless} numeric reading${unitless === 1 ? ' has' : 's have'} no unit in the file.`)
   if (merged) w.push(`${merged} repeated fault code line${merged === 1 ? ' was' : 's were'} merged.`)

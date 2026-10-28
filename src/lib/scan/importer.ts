@@ -77,6 +77,7 @@ export async function importFile(file: File): Promise<ScanReport> {
 export const SAMPLES = [
   { file: 'xtool-ip919-sample-report.pdf', label: 'Sample PDF report' },
   { file: 'xtool-ip919-sample-livedata.csv', label: 'Sample CSV live data' },
+  { file: 'ford-focus-livedata-test.csv', label: 'Sample Ford Focus live data' },
 ] as const
 
 export async function importSample(file: string): Promise<ScanReport> {

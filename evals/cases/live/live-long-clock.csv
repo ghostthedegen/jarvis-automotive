@@ -1,0 +1,9 @@
+# SAMPLE DATA - not a real vehicle. Synthetic long-format export for tests: one reading per row, clock timestamps.
+Time,Parameter,Value,Unit
+14:05:01.000,Engine speed,800,rpm
+14:05:01.000,Coolant temperature,85,°C
+14:05:01.500,Engine speed,1200,rpm
+14:05:01.500,Coolant temperature,85,°C
+14:05:02.000,Engine speed,1800,rpm
+14:05:02.500,Engine speed,2200,rpm
+14:05:02.500,Coolant temperature,86,°C

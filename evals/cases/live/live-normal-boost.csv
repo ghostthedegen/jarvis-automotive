@@ -1,0 +1,14 @@
+# SAMPLE DATA - not a real vehicle. Synthetic normal recording for tests: boost follows the request.
+Time (s),Engine speed (rpm),Boost pressure requested (kPa abs),Boost pressure actual (kPa abs),Accelerator pedal (%)
+0.0,800,101,101,0
+0.5,820,101,101,0
+1.0,1300,125,123,40
+1.5,1900,160,157,70
+2.0,2400,190,186,90
+2.5,2800,205,202,100
+3.0,3000,210,207,100
+3.5,3100,210,208,100
+4.0,2600,180,178,40
+4.5,1600,130,129,10
+5.0,900,102,102,0
+5.5,800,101,101,0

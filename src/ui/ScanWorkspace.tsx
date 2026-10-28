@@ -8,6 +8,7 @@ import { newFinding, newTest, setFinding, vehicleLabel, vehicles } from '../lib/
 import type { Dtc, Finding, FindingStatus, ScanCase, ScanReport, VehicleInfo } from '../lib/scan/types'
 import { Icon } from './Shell'
 import { AnswerText } from './AnswerText'
+import { LiveData } from './LiveData'
 
 /**
  * Vehicle Diagnostics: an imported scan, read back as findings.
@@ -53,6 +54,7 @@ async function runImport(load: () => Promise<ScanReport>, label: string) {
 
 const TABS: { id: ScanTab; label: string }[] = [
   { id: 'findings', label: 'Findings' },
+  { id: 'live', label: 'Live Data' },
   { id: 'review', label: 'Technician Review' },
   { id: 'report', label: 'Customer Report' },
   { id: 'cases', label: 'Saved Cases' },
@@ -253,7 +255,16 @@ function Findings({ c, onAsk, up }: { c: ScanCase; onAsk: (q: string) => void; u
         )}
       </Section>
 
-      <Section title={`Readings · ${r.measurements.length}`}>
+      <Section
+        title={`Readings · ${r.measurements.length}`}
+        aside={
+          r.recordings?.length ? (
+            <button type="button" className="ax-link" onClick={() => useScan.getState().setTab('live')}>
+              Graph live data
+            </button>
+          ) : undefined
+        }
+      >
         {r.measurements.length ? (
           <div className="sw-table-wrap">
             <table className="sw-table">
@@ -554,6 +565,7 @@ export function ScanWorkspace({ onAsk }: { onAsk: (q: string) => void }) {
   const count = useScan((s) => s.cases.length)
   const c = useScan(activeCase)
   const phase = useStore((s) => s.phase)
+  const developerMode = useStore((s) => s.developerMode)
   const up = phase !== 'offline' && phase !== 'boot'
   const ref = useRef<HTMLInputElement>(null)
   const [dragging, setDragging] = useState(false)
@@ -662,17 +674,26 @@ export function ScanWorkspace({ onAsk }: { onAsk: (q: string) => void }) {
                 <Icon name="report" size={34} />
                 <p>Drop an XTOOL PDF or CSV export here, or import one.</p>
                 <span className="sw-dim">The file is read on this computer. Only extracted values, without customer details, are sent when you ask JARVIS about it.</span>
-                <div className="sw-acts">
-                  {SAMPLES.map((s) => (
-                    <button key={s.file} type="button" className="sw-btn" disabled={!!importing} onClick={() => void runImport(() => importSample(s.file), s.file)}>
-                      {s.label}
-                    </button>
-                  ))}
-                </div>
-                <span className="sw-dim">Samples are labelled sample data for a fictitious vehicle, until a real XTOOL export has been tested.</span>
+                {developerMode && (
+                  <div className="sw-demo" role="group" aria-label="Demo data">
+                    <span className="sw-demo-head">
+                      Demo Data <span className="sw-sample">Simulated test data</span>
+                    </span>
+                    <div className="sw-acts">
+                      {SAMPLES.map((s) => (
+                        <button key={s.file} type="button" className="sw-btn" disabled={!!importing} onClick={() => void runImport(() => importSample(s.file), s.file)}>
+                          {s.label} <span className="sw-sample">Simulated</span>
+                        </button>
+                      ))}
+                    </div>
+                    <span className="sw-dim">Fictitious vehicles, for testing only. Saved cases from these stay marked Sample data. Turn off in Settings → Developer / Demo Mode.</span>
+                  </div>
+                )}
               </div>
             ) : tab === 'findings' ? (
               <Findings c={c} onAsk={onAsk} up={up} />
+            ) : tab === 'live' ? (
+              <LiveData c={c} onAsk={onAsk} up={up} />
             ) : tab === 'review' ? (
               <Review c={c} />
             ) : (

@@ -133,3 +133,52 @@ export function vehicles(cases: ScanCase[]): { key: string; label: string; lates
     })
     .sort((a, b) => b.latest.updatedAt - a.latest.updatedAt)
 }
+
+/**
+ * A live-data recording from another file, added to an existing case — the
+ * same car, a second export. Refused when the file names a different VIN.
+ * The file's other contents come with it, each value still pointing at the
+ * file it came from; its personal details join the case's redaction list.
+ */
+export function attachRecording(c: ScanCase, add: ScanReport): { case: ScanCase; error: string | null } {
+  const recs = add.recordings ?? []
+  if (!recs.length) {
+    return { case: c, error: `"${add.fileName}" has no live-data recording in it — no time column with readings was found.` }
+  }
+  const a = c.report.vehicle.vin
+  const b = add.vehicle.vin
+  if (a && b && a !== b) {
+    return { case: c, error: `"${add.fileName}" is for a different vehicle (VIN …${b.slice(-6)}, this case is …${a.slice(-6)}). Import it as its own case instead.` }
+  }
+  const have = new Set((c.report.recordings ?? []).map((r) => r.id))
+  const fresh = recs.filter((r) => !have.has(r.id))
+  if (!fresh.length) return { case: c, error: `"${add.fileName}" is already in this case.` }
+
+  const r = c.report
+  const codes = new Set(r.dtcs.map((d) => `${d.code}|${d.module.toLowerCase()}`))
+  const vehicle = { ...r.vehicle }
+  for (const [k, v] of Object.entries(add.vehicle) as [keyof typeof vehicle, string][]) if (v && !vehicle[k]) vehicle[k] = v
+  const customer = { ...r.customer }
+  for (const [k, v] of Object.entries(add.customer) as [keyof typeof customer, string][]) if (v && !customer[k]) customer[k] = v
+  const redact = [...new Set([...(r.redact ?? []), ...(add.redact ?? []), ...Object.values(add.customer).filter((v): v is string => !!v)])]
+  const ids = new Set(fresh.map((x) => x.id))
+  // Readings come only from the recordings being added, never twice.
+  const summaries = add.measurements.filter((m) => m.samples === undefined || [...ids].some((id) => id === `${m.source.file}#${m.source.line}`))
+  return {
+    case: {
+      ...c,
+      report: {
+        ...r,
+        sample: r.sample || add.sample,
+        vehicle,
+        customer,
+        redact,
+        dtcs: [...r.dtcs, ...add.dtcs.filter((d) => !codes.has(`${d.code}|${d.module.toLowerCase()}`))],
+        measurements: [...r.measurements, ...summaries],
+        recordings: [...(r.recordings ?? []), ...fresh],
+        warnings: [...r.warnings, ...add.warnings.map((w) => `${add.fileName}: ${w}`)],
+      },
+    },
+    error: null,
+  }
+}

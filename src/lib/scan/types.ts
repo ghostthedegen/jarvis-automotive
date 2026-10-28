@@ -68,6 +68,72 @@ export type Measurement = {
   source: SourceRef
 }
 
+/** What a pressure reading is measured against, as the file said it. A
+ *  reading's reference is never guessed from its values: 'unstated' means the
+ *  heading did not say. */
+export type PressureRef = 'absolute' | 'gauge' | 'unstated'
+
+/** What a channel measures, read from its unit first and its name second. */
+export type Quantity =
+  | 'pressure'
+  | 'temperature'
+  | 'speed'
+  | 'rotation'
+  | 'percent'
+  | 'flow'
+  | 'voltage'
+  | 'current'
+  | 'lambda'
+  | 'count'
+  | 'angle'
+  | 'time'
+  | 'other'
+
+/** One column of a live-data recording, every sample kept. */
+export type Channel = {
+  /** Unique within the recording. */
+  id: string
+  /** The column heading exactly as printed. */
+  header: string
+  name: string
+  /** The unit, in one spelling per unit ("km/h" for kmh, kph, km_h); '' when the file gave none. */
+  unit: string
+  quantity: Quantity
+  /** Pressure channels only: absolute or gauge, and the words that said so. */
+  pressure?: { ref: PressureRef; said: string }
+  /** One per sample; null where the cell was empty or not a number. */
+  values: (number | null)[]
+  /** Cells that held text that is not a number ("---", "N/A"). Also null in values. */
+  invalid: number
+}
+
+/** A live-data recording: a time column and the channels sampled against it. */
+export type Recording = {
+  id: string
+  file: string
+  /** CSV row of the column headings. */
+  headerLine: number
+  time: {
+    header: string
+    /** 's' when the times are in known units (converted to seconds);
+     *  '' when the file gave bare numbers with no unit, kept as printed. */
+    unit: 's' | ''
+    /** How the file wrote time: elapsed numbers, or clock / date-time stamps. */
+    format: 'elapsed' | 'clock'
+    /** The first timestamp as printed. */
+    first: string
+  }
+  /** Time of each sample, from the first one. */
+  t: number[]
+  /** CSV row of each sample. */
+  lines: number[]
+  channels: Channel[]
+  /** What was wrong with the rows: unreadable times, short rows, gaps. */
+  issues: string[]
+  /** Set when the recording was longer than is kept. */
+  truncated?: { kept: number; total: number }
+}
+
 /** Vehicle facts as stated in the file. Safe-to-share subset is decided in privacy.ts. */
 export type VehicleInfo = {
   vin?: string
@@ -105,6 +171,9 @@ export type ScanReport = {
   redact?: string[]
   dtcs: Dtc[]
   measurements: Measurement[]
+  /** Live-data recordings with every sample, for graphs and analysis.
+   *  Optional: cases saved before it existed have only the summaries in measurements. */
+  recordings?: Recording[]
   /** Systems the report said had no faults ("ABS — No fault"). */
   clearSystems: { module: string; source: SourceRef }[]
   /** What could not be read, or looked wrong. Shown to the user, sent to the AI. */

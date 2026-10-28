@@ -1,0 +1,8 @@
+# SAMPLE DATA - not a real vehicle. Synthetic incomplete export for tests: no time unit, a damaged timestamp, a dropout and a cut-off last row.
+Time,Engine speed (rpm),Intake manifold pressure (kPa),Battery voltage (V)
+0,780,35,14.1
+1,790,34,14.1
+2,---,35,14.0
+x?,800,36,14.0
+4,1500,60,13.9
+5,2100,

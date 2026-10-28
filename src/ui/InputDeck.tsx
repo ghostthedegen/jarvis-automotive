@@ -50,6 +50,8 @@ function Tuning() {
   const settings = useStore((s) => s.voiceSettings)
   const setSettings = useStore((s) => s.setVoiceSettings)
   const setTuning = useStore((s) => s.setTuning)
+  const developerMode = useStore((s) => s.developerMode)
+  const setDeveloperMode = useStore((s) => s.setDeveloperMode)
   const seconds = (ms: number) => `${(ms / 1000).toFixed(1)}s`
 
   return (
@@ -99,6 +101,22 @@ function Tuning() {
       <button type="button" className="ax-link" onClick={() => setSettings(null)}>
         Reset defaults
       </button>
+      <div className="ax-tune-dev">
+        <button
+          type="button"
+          role="switch"
+          aria-checked={developerMode}
+          className={`ax-mode ${developerMode ? 'on' : ''}`}
+          onClick={() => setDeveloperMode(!developerMode)}
+          title="Offers the built-in simulated reports in Vehicle Diagnostics, for testing and demonstrations"
+        >
+          <span className="ax-mode-radio" />
+          <span>
+            Developer / Demo Mode
+            <small>{developerMode ? 'On · sample data offered in Vehicle Diagnostics' : 'Off · import real scans only'}</small>
+          </span>
+        </button>
+      </div>
     </motion.div>
   )
 }

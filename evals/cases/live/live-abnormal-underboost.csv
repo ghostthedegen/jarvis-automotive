@@ -1,0 +1,18 @@
+# SAMPLE DATA - not a real vehicle. Synthetic abnormal recording for tests: underboost, a MAF spike, missing coolant samples and a timing gap.
+Time (s),Engine speed (rpm),Boost pressure requested (kPa abs),Boost pressure actual (kPa abs),Mass air flow (g/s),Coolant temperature (°C),Boost_Gauge_bar_gauge
+0.0,800,101,101,8.0,88,-0.01
+0.5,850,102,101,8.4,88,-0.01
+1.0,1200,120,118,60.0,88,0.17
+1.5,1700,150,146,16.0,88,0.45
+2.0,2200,180,150,21.0,88,0.49
+2.5,2600,200,158,25.0,89,0.57
+3.0,2900,210,162,28.0,,0.61
+3.5,3100,215,165,30.0,,0.64
+4.0,3200,215,166,31.0,89,0.65
+4.5,3200,215,167,31.5,89,0.66
+5.0,3100,210,170,30.0,89,0.69
+5.5,2500,170,165,24.0,89,0.64
+8.0,1500,130,128,14.0,90,0.27
+8.5,1000,110,109,10.0,90,0.08
+9.0,850,102,102,8.5,90,0.01
+9.5,800,101,101,8.0,90,-0.01

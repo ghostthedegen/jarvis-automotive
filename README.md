@@ -229,6 +229,17 @@ note rather than filled in.
   recorded evidence.
 - **Customer report.** A draft built from the case by template, not by the
   model. It lists reported codes and only the findings you confirmed.
+- **Live Data.** A CSV recording (a time column plus sensor channels) is kept
+  sample by sample and graphed: one panel per unit on a shared time axis,
+  requested vs actual overlaid, drag to zoom, a table view. The analysis
+  (`src/lib/scan/analysis.ts`) finds rises and drops, single-sample spikes,
+  trends, missing samples, timing gaps, and sustained deviations of actual from
+  requested, each with the rule it used and the CSV rows. Those figures and the
+  samples go to Claude with the question; they are measured patterns, not
+  confirmed faults. *Add recording to this case* attaches a further CSV of the
+  same vehicle (a different VIN is refused). See
+  [docs/live-data-csv.md](docs/live-data-csv.md) for the formats read and what a
+  real XTOOL export still has to be checked against.
 - **Saved cases** live in this browser's local storage, grouped by VIN (or
   registration) and linked to the conversations they were discussed in. The
   original file is not stored.

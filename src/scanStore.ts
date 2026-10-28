@@ -1,6 +1,8 @@
 import { create } from 'zustand'
-import { addThread, createCase, loadCases, saveCases, upsert, vehicleKeyOf } from './lib/scan/cases'
+import { addThread, attachRecording, createCase, loadCases, saveCases, upsert, vehicleKeyOf } from './lib/scan/cases'
 import { contextKey, scanContext } from './lib/scan/context'
+import { DEFAULT_SETTINGS, type Settings } from './lib/scan/analysis'
+import type { LiveView } from './lib/scan/liveContext'
 import type { ScanCase, ScanReport } from './lib/scan/types'
 
 /**
@@ -16,7 +18,7 @@ import type { ScanCase, ScanReport } from './lib/scan/types'
  * question about the case carries the scan again.
  */
 
-export type ScanTab = 'findings' | 'review' | 'report' | 'cases'
+export type ScanTab = 'findings' | 'live' | 'review' | 'report' | 'cases'
 
 const newId = () =>
   globalThis.crypto?.randomUUID?.() ?? `v${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`
@@ -42,6 +44,10 @@ type ScanState = {
   /** Set when local storage refused a write. The case still exists in memory. */
   storageError: string | null
   conversationId: string
+  /** The Live Data graph: which recording and channels are on screen, and the zoom. */
+  liveView: LiveView | null
+  /** Deviation threshold and minimum duration for the live-data analysis. */
+  liveSettings: Settings
 
   show: (tab?: ScanTab) => void
   hide: () => void
@@ -58,6 +64,10 @@ type ScanState = {
   /** The answer kept arriving after it was recorded: save the whole of it. */
   amendExchange: (caseId: string, at: number, answer: string) => void
   newConversation: () => void
+  setLiveView: (view: LiveView | null) => void
+  setLiveSettings: (settings: Settings) => void
+  /** Add a further file's live-data recording to a case. Returns an error, or null. */
+  attach: (caseId: string, report: ScanReport) => string | null
 }
 
 function persist(cases: ScanCase[]): string | null {
@@ -73,6 +83,8 @@ export const useScan = create<ScanState>((set, get) => ({
   importError: null,
   storageError: initial.error,
   conversationId: newId(),
+  liveView: null,
+  liveSettings: DEFAULT_SETTINGS,
 
   show: (tab) => set((s) => ({ open: true, tab: tab ?? s.tab })),
   hide: () => set({ open: false }),
@@ -83,11 +95,11 @@ export const useScan = create<ScanState>((set, get) => ({
   addReport: (report) => {
     const c = createCase(report, get().conversationId)
     const cases = upsert(get().cases, c, c.createdAt)
-    set({ cases, activeId: c.id, open: true, tab: 'findings', importError: null, storageError: persist(cases) })
+    set({ cases, activeId: c.id, open: true, tab: 'findings', importError: null, storageError: persist(cases), liveView: null })
     return c
   },
 
-  select: (activeId) => set({ activeId, tab: activeId ? 'findings' : get().tab }),
+  select: (activeId) => set({ activeId, tab: activeId ? 'findings' : get().tab, liveView: null }),
 
   update: (id, fn) => {
     const current = get().cases.find((c) => c.id === id)
@@ -138,6 +150,18 @@ export const useScan = create<ScanState>((set, get) => ({
     })
   },
 
+  setLiveView: (liveView) => set({ liveView }),
+  setLiveSettings: (liveSettings) => set({ liveSettings }),
+
+  attach: (caseId, report) => {
+    const current = get().cases.find((c) => c.id === caseId)
+    if (!current) return 'That case is no longer open.'
+    const res = attachRecording(current, report)
+    if (res.error) return res.error
+    get().update(caseId, () => res.case)
+    return null
+  },
+
   newConversation: () => {
     sent.clear()
     supplied = null
@@ -169,13 +193,16 @@ export const CLOSED_NOTE =
  * caseId is null when no case is open: the question belongs to no case.
  */
 export function takeContext(always: boolean): { caseId: string | null; text: string } | null {
-  const c = activeCase(useScan.getState())
+  const st = useScan.getState()
+  const c = activeCase(st)
   if (!c) {
     if (always || supplied === null) return null
     supplied = null
     return { caseId: null, text: CLOSED_NOTE }
   }
-  const text = scanContext(c)
+  // The graph on screen is part of the context only while the Live Data tab shows it.
+  const view = st.open && st.tab === 'live' ? st.liveView : null
+  const text = scanContext(c, { settings: st.liveSettings, view })
   const key = contextKey(text)
   if (!always && supplied === c.id && sent.get(c.id) === key) return { caseId: c.id, text: '' }
   sent.set(c.id, key)

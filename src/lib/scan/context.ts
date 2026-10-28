@@ -1,4 +1,6 @@
 import { scrub, shareableVehicle } from './privacy'
+import { liveContext, type LiveView } from './liveContext'
+import type { Settings } from './analysis'
 import type { Dtc, Measurement, ScanCase, SourceRef } from './types'
 
 /**
@@ -29,14 +31,16 @@ const STATUS: Record<Dtc['status'], string> = {
   unknown: 'status not stated',
 }
 
-function reading(m: Measurement, s: (x: string) => string): string {
+function reading(m: Measurement, s: (x: string) => string, file: string): string {
   const value = `${s(m.value)}${m.unit ? ` ${s(m.unit)}` : ' (no unit in file)'}`
   const range = m.range ? `, report range ${s(m.range.raw)}` : ''
   const flag = m.outOfRange ? ' — OUTSIDE the report’s stated range' : ''
   const spread = m.samples ? `, ${m.samples.count} samples from ${m.samples.min} to ${m.samples.max}` : ''
   const mod = m.module ? ` [${s(m.module)}]` : ''
   const frame = m.frame === 'freeze' ? ' [freeze frame — when the code set]' : ''
-  return `- ${s(m.name)}${mod}${frame}: ${value}${range}${spread}${flag} (${where(m.source)})`
+  // Readings from a file added to the case later name it: "row 7" alone would be ambiguous.
+  const other = m.source.file !== file ? `${s(m.source.file)} ` : ''
+  return `- ${s(m.name)}${mod}${frame}: ${value}${range}${spread}${flag} (${other}${where(m.source)})`
 }
 
 export type Evidence = {
@@ -110,7 +114,10 @@ export function evidence(c: ScanCase): Evidence {
 /** Readings past this many are summarised by count; a full live-data dump is mostly noise. */
 const MAX_READINGS = 60
 
-export function scanContext(c: ScanCase): string {
+/** What the Live Data tab adds: its analysis settings, and what is on screen. */
+export type LiveOptions = { settings?: Settings; view?: LiveView | null }
+
+export function scanContext(c: ScanCase, live: LiveOptions = {}): string {
   const r = c.report
   const cust = r.customer
   // Everything that came out of the file passes through here too, not just
@@ -146,7 +153,7 @@ export function scanContext(c: ScanCase): string {
 
   if (r.measurements.length) {
     lines.push(`Readings (${r.measurements.length}):`)
-    for (const m of r.measurements.slice(0, MAX_READINGS)) lines.push(reading(m, s))
+    for (const m of r.measurements.slice(0, MAX_READINGS)) lines.push(reading(m, s, r.fileName))
     if (r.measurements.length > MAX_READINGS) {
       lines.push(`- …and ${r.measurements.length - MAX_READINGS} more readings not listed here.`)
     }
@@ -155,6 +162,8 @@ export function scanContext(c: ScanCase): string {
   }
 
   if (r.warnings.length) lines.push(`Extraction notes: ${s(r.warnings.join(' '))}`)
+  // Recordings: the analysis of every sample, and the samples themselves.
+  lines.push(...liveContext(r, s, live.settings, live.view))
 
   // What the answer may and may not lean on, stated rather than left for the
   // model to infer from which sections happen to be empty.

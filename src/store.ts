@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { normaliseSettings, type EndpointSettings } from './lib/turn'
+import { loadDeveloperMode, saveDeveloperMode } from './lib/devMode'
 import { ANSWER_DETAILS, DEFAULT_DETAIL, type AnswerDetail } from './lib/answer'
 import type { VisualSet } from './lib/visuals/types'
 
@@ -355,6 +356,9 @@ type State = {
   setVoiceResponse: (on: boolean) => void
   voiceMode: boolean
   setVoiceMode: (on: boolean) => void
+  /** Developer / Demo Mode: the sample reports are offered in Vehicle Diagnostics. */
+  developerMode: boolean
+  setDeveloperMode: (on: boolean) => void
   /**
    * Text waiting in the composer. In the store rather than local to it so the
    * quick tools and prompt chips, which live elsewhere on screen, can start a
@@ -486,6 +490,11 @@ export const useStore = create<State>((set) => ({
       /* not persisted; still applies for this session */
     }
     set({ voiceMode })
+  },
+  developerMode: loadDeveloperMode(),
+  setDeveloperMode: (developerMode) => {
+    saveDeveloperMode(developerMode)
+    set({ developerMode })
   },
   followUpMs: loadFollowUp(),
   setFollowUpMs: (followUpMs) => {
