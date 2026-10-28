@@ -36,6 +36,28 @@ import { makeTurnGate } from './turns.mjs'
 const PORT = Number(process.env.JARVIS_BRIDGE_PORT ?? 8787)
 
 /**
+ * The address to listen on. Unset keeps Node's default (every interface), as
+ * before. The desktop app's supervisor sets 127.0.0.1: the origin check only
+ * stops browser pages, and plain HTTP clients elsewhere on the LAN send no
+ * Origin at all.
+ */
+const HOST = process.env.JARVIS_BRIDGE_HOST || undefined
+
+/**
+ * Run for exactly as long as whoever started us. The desktop app launches the
+ * bridge through wsl.exe with stdin as a pipe; when the app quits, crashes or
+ * is killed, the pipe closes and the bridge goes with it, so no orphan is left
+ * holding the port for the next launch to trip over.
+ */
+if (process.env.JARVIS_EXIT_WITH_STDIN === '1') {
+  process.stdin.on('end', () => {
+    console.log('[jarvis] parent went away; stopping the bridge.')
+    process.exit(0)
+  })
+  process.stdin.resume()
+}
+
+/**
  * A crash here takes the whole assistant down mid-sentence, and most of what
  * can reject is out of our hands — a socket dying under a write, an upstream
  * fetch aborting. Log it and keep serving; the turn that failed will surface
@@ -79,8 +101,17 @@ const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]'])
 const isDevPort = (port) =>
   (port >= 5173 && port <= 5199) || (port >= 4173 && port <= 4199)
 
+/**
+ * The desktop app (desktop/main.cjs) serves the interface from its own
+ * privileged scheme. No web page can claim this origin — a browser only sends
+ * the origin of the document actually making the request — so trusting it
+ * opens nothing to the tabs this check exists to keep out.
+ */
+const DESKTOP_ORIGIN = 'app://jarvis'
+
 function originAllowed(origin) {
   if (!origin) return ALLOW_NO_ORIGIN
+  if (origin === DESKTOP_ORIGIN) return true
   if (EXTRA_ORIGINS.has(origin.replace(/\/+$/, ''))) return true
   let url
   try {
@@ -1132,9 +1163,9 @@ const wss = new WebSocketServer({
     done(true)
   },
 })
-server.listen(PORT)
+server.listen(PORT, HOST)
 
-console.log(`[jarvis] bridge listening on ws://localhost:${PORT}`)
+console.log(`[jarvis] bridge listening on ws://${HOST ?? 'localhost'}:${PORT}`)
 console.log(
   `[jarvis] speech ${elevenKey() ? 'via ElevenLabs (key from MCP config)' : 'using browser fallback voice'}`,
 )
@@ -1159,7 +1190,7 @@ void chromeAvailable().then((ok) => {
 })
 
 console.log(
-  '[jarvis] accepting local dev origins' +
+  '[jarvis] accepting local dev origins and the desktop app' +
     (EXTRA_ORIGINS.size ? ` plus ${[...EXTRA_ORIGINS].join(', ')}` : '') +
     (ALLOW_NO_ORIGIN ? ' and clients that send no origin' : ''),
 )

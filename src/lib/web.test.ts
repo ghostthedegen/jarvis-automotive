@@ -53,6 +53,15 @@ test('a blocked pop-up is reported as not opened', () => {
   assert.match(describeOpen(link, true), /^Opened the eBay UK search for "turbo"/)
 })
 
+test('in the desktop app a link goes to the shell, never to window.open', () => {
+  const link = buildLink({ site: 'google', query: 'p0301' })!
+  const sent: string[] = []
+  const shell = { openExternal: async (url: string) => (sent.push(url), true) }
+  const opened = openInNewTab(link.url, () => assert.fail('window.open was called'), shell)
+  assert.equal(opened, true)
+  assert.deepEqual(sent, [link.url])
+})
+
 test('plain open commands are routed locally', () => {
   assert.deepEqual(matchOpenCommand('Open eBay UK.'), { site: 'ebay_uk' })
   assert.deepEqual(matchOpenCommand('open ebay'), { site: 'ebay_uk' })

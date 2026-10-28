@@ -1,8 +1,10 @@
 {
   "name": "jarvis",
   "private": true,
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "A browser voice assistant with an Iron Man holographic interface, driven by Claude Code through a small Node bridge.",
+  "author": "JARVIS Automotive",
+  "main": "desktop/main.cjs",
   "license": "MIT",
   "type": "module",
   "engines": {
@@ -11,13 +13,19 @@
   "scripts": {
     "start": "node scripts/start.mjs",
     "dev": "vite",
-    "build": "tsc -b && vite build",
+    "build": "node scripts/vendor.mjs && tsc -b && vite build",
     "lint": "oxlint",
-    "test": "node --experimental-test-module-mocks --import tsx --test \"src/**/*.test.ts\" \"bridge/**/*.test.mjs\"",
+    "test": "node --experimental-test-module-mocks --import tsx --test \"src/**/*.test.ts\" \"bridge/**/*.test.mjs\" \"desktop/**/*.test.mjs\"",
     "preview": "vite preview",
     "bridge": "node bridge/server.mjs",
     "bridge:writes": "JARVIS_ALLOW_WRITES=1 node bridge/server.mjs",
-    "setup": "node scripts/setup.mjs"
+    "setup": "node scripts/setup.mjs",
+    "desktop:dev": "electron .",
+    "desktop:pack": "npm run build && electron-builder --win --x64 --dir",
+    "desktop:installer": "npm run desktop:pack && node desktop/scripts/installer-win.mjs",
+    "desktop:install-dev": "node desktop/scripts/install-dev-win.mjs",
+    "desktop:selftest": "node desktop/scripts/selftest-win.mjs",
+    "desktop:icon": "node desktop/scripts/make-icon.mjs"
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "^0.3.220",
@@ -47,7 +55,10 @@
     "@types/three": "^0.185.3",
     "@types/ws": "^8.18.1",
     "@vitejs/plugin-react": "^6.0.4",
+    "electron": "45.1.0",
+    "electron-builder": "26.0.12",
     "oxlint": "^1.75.0",
+    "resedit": "1.7.2",
     "tsx": "^4.23.1",
     "typescript": "~6.0.2",
     "vite": "^8.2.0"

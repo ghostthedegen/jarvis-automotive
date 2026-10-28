@@ -82,6 +82,22 @@ Click **INITIALISE**, allow the microphone when asked, and say **"Hey Jarvis"**.
 
 ---
 
+## Windows desktop app
+
+JARVIS also runs as a Windows desktop app — its own window, icon and taskbar
+button, no Chrome. From WSL:
+
+```bash
+npm run desktop:pack && npm run desktop:install-dev   # "JARVIS (Dev)" on your Desktop
+```
+
+The development build starts the bridge in WSL for you on your Claude Code
+login. Chrome's speech recognition does not exist in Electron, so the desktop
+app transcribes on-device instead (no key, nothing leaves the PC). The
+standalone installer (`npm run desktop:installer`) does not include the brain
+yet. See [desktop/README.md](desktop/README.md) for what works, what still
+depends on WSL, and the plan for a production backend.
+
 ## How it works
 
 JARVIS is two processes. The browser is the face and the voice; the bridge is
