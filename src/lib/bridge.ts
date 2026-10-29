@@ -2,7 +2,8 @@ import type { AskHandlers } from './anthropic'
 import type { BridgeTiming } from './timing'
 import type { ResponseMode } from '../store'
 import type { Blade, Panel } from '../store'
-import { BRIDGE_WS_URL } from '../config'
+import { BRIDGE_WS_URL, bridgeKey } from '../config'
+import { isDesktop } from './desktop'
 
 /**
  * Client for the local bridge (see bridge/server.mjs).
@@ -336,73 +337,89 @@ function connect(): Promise<WebSocket> {
 
   firstReady = deferred()
 
-  connecting = new Promise<WebSocket>((resolve, reject) => {
-    const ws = new WebSocket(BRIDGE_WS_URL)
-    let settled = false
+  // The key comes from the shell over IPC first (config.ts; never rejects).
+  const dialling = bridgeKey().then(
+    (key) =>
+      new Promise<WebSocket>((resolve, reject) => {
+        const ws = key ? new WebSocket(BRIDGE_WS_URL, ['jarvis.v1', `jarvis-key.${key}`]) : new WebSocket(BRIDGE_WS_URL)
+        let settled = false
 
-    /**
-     * Every terminal path runs through here, and clearing `connecting` is the
-     * whole point. The timeout used to reject without clearing it, which
-     * bricked the client: the fast path above hands that same dead promise to
-     * every later caller, so one slow start cost you a page reload.
-     */
-    const settle = (err: Error | null) => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      connecting = null
-      if (err) reject(err)
-      else resolve(ws)
-    }
+        /**
+         * Every terminal path runs through here, and clearing `connecting` is the
+         * whole point. The timeout used to reject without clearing it, which
+         * bricked the client: the fast path above hands that same dead promise to
+         * every later caller, so one slow start cost you a page reload.
+         */
+        const settle = (err: Error | null) => {
+          if (settled) return
+          settled = true
+          clearTimeout(timer)
+          connecting = null
+          if (err) reject(err)
+          else resolve(ws)
+        }
 
-    const timer = setTimeout(() => {
-      ws.close()
-      settle(new Error('Bridge not responding — is `npm run bridge` running?'))
-    }, 6000)
+        const timer = setTimeout(() => {
+          ws.close()
+          settle(
+            new Error(
+              isDesktop()
+                ? "JARVIS's AI backend is not responding. Garage records still work."
+                : 'Bridge not responding — is `npm run bridge` running?',
+            ),
+          )
+        }, 6000)
 
-    ws.onopen = () => {
-      socket = ws
-      attempt = 0
-      dispatch(ws)
-      settle(null)
-      onConnection?.(everConnected ? 'reconnected' : 'open')
-      everConnected = true
-    }
-    ws.onerror = () => {
-      /**
-       * The browser will not tell us why.
-       *
-       * A refused handshake and a rejected Origin arrive here identically — no
-       * status, no reason, just `error` — and the two have completely different
-       * fixes. The old message named only one of them, and confidently: it said
-       * to start the bridge. When the real cause was the page being served on a
-       * port outside the range the bridge trusts, that advice sent everyone to
-       * inspect a process that was running perfectly the whole time.
-       *
-       * So say both, and put the actual port in front of them, since that is
-       * the fact that distinguishes the two cases at a glance.
-       */
-      settle(
-        new Error(
-          `Cannot reach the bridge at ${BRIDGE_WS_URL}. Either it is not ` +
-            'running (start it with `npm start`), or this page is on a port it ' +
-            `refuses — it accepts localhost:5173-5199 and 4173-4199, and this ` +
-            `page is on ${location.port || '80'}.`,
-        ),
-      )
-    }
-    ws.onclose = () => {
-      // A close before open is just a failed dial; after open it's a lost
-      // session, and the two want different handling.
-      settle(new Error('The bridge closed the connection.'))
-      if (socket === ws) {
-        socket = null
-        onConnection?.('lost')
-        scheduleReconnect()
-      }
-    }
-  })
-
+        ws.onopen = () => {
+          socket = ws
+          attempt = 0
+          dispatch(ws)
+          settle(null)
+          onConnection?.(everConnected ? 'reconnected' : 'open')
+          everConnected = true
+        }
+        ws.onerror = () => {
+          /**
+           * The browser will not tell us why.
+           *
+           * A refused handshake and a rejected Origin arrive here identically — no
+           * status, no reason, just `error` — and the two have completely different
+           * fixes. The old message named only one of them, and confidently: it said
+           * to start the bridge. When the real cause was the page being served on a
+           * port outside the range the bridge trusts, that advice sent everyone to
+           * inspect a process that was running perfectly the whole time.
+           *
+           * So say both, and put the actual port in front of them, since that is
+           * the fact that distinguishes the two cases at a glance.
+           */
+          // In the desktop app the shell starts the backend itself, so neither
+          // developer cause applies; the details are in bridge.log.
+          if (isDesktop()) {
+            settle(new Error("JARVIS's AI backend is not running, so questions can't be answered. Garage records still work."))
+            return
+          }
+          settle(
+            new Error(
+              `Cannot reach the bridge at ${BRIDGE_WS_URL}. Either it is not ` +
+                'running (start it with `npm start`), or this page is on a port it ' +
+                `refuses — it accepts localhost:5173-5199 and 4173-4199, and this ` +
+                `page is on ${location.port || '80'}.`,
+            ),
+          )
+        }
+        ws.onclose = () => {
+          // A close before open is just a failed dial; after open it's a lost
+          // session, and the two want different handling.
+          settle(new Error('The bridge closed the connection.'))
+          if (socket === ws) {
+            socket = null
+            onConnection?.('lost')
+            scheduleReconnect()
+          }
+        }
+      }),
+  )
+  connecting = dialling
   return connecting
 }
 

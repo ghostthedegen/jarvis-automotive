@@ -18,7 +18,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 
 /** Runs in the page. Must be self-contained: it is serialised as a string. */
-async function inPage(clips, bridgeUrl, sttDevice) {
+async function inPage(clips, bridgeUrl, sttDevice, askText) {
   const r = {}
   const step = async (name, fn, ms = 20000) => {
     const t0 = performance.now()
@@ -110,16 +110,98 @@ async function inPage(clips, bridgeUrl, sttDevice) {
     return { status: res.status, body: await res.json() }
   }, 8000)
 
-  await step('bridgeSocket', async () => {
-    const ws = new WebSocket(bridgeUrl.replace(/^http/, 'ws'))
-    return await new Promise((ok) => {
-      ws.onopen = () => {
-        ws.close()
-        ok({ open: true })
-      }
+  // The agent socket wants this launch's key (bridge/server.mjs, CLIENT_KEY):
+  // with it the interface gets in, without it nobody does.
+  const key = (window.jarvisDesktop && window.jarvisDesktop.bridgeKey && (await window.jarvisDesktop.bridgeKey())) || ''
+  const wsUrl = bridgeUrl.replace(/^http/, 'ws')
+  const dial = (withKey) =>
+    new Promise((ok) => {
+      const ws = withKey && key ? new WebSocket(wsUrl, ['jarvis.v1', `jarvis-key.${key}`]) : new WebSocket(wsUrl)
+      ws.onopen = () => ok({ open: true, ws })
       ws.onerror = () => ok({ open: false })
     })
+  await step('bridgeSocket', async () => {
+    const withKey = await dial(true)
+    if (withKey.ws) withKey.ws.close()
+    const without = await dial(false)
+    if (without.ws) without.ws.close()
+    return { keyGiven: Boolean(key), open: withKey.open, openWithoutKey: without.open }
   }, 8000)
+
+  // PDF and CSV diagnostics, imported the way the mechanic does it: a file on
+  // the Scan Workspace's own file input. Nothing here needs the AI. Each import
+  // must become a saved case (src/lib/scan/cases.ts, CASES_KEY); what was
+  // already saved at the start is a previous run's, read back from disk.
+  await step('scanImport', async () => {
+    const KEY = 'jarvis.cases.v1'
+    const saved = () => {
+      try {
+        const v = JSON.parse(localStorage.getItem(KEY) || '[]')
+        return Array.isArray(v) ? v : []
+      } catch {
+        return []
+      }
+    }
+    const input = document.querySelector('input[type="file"][accept^=".pdf,.csv"]')
+    if (!input) return { error: 'Scan Workspace file input not found' }
+    const atStart = saved().length
+    const imports = []
+    for (const [file, type] of [
+      ['xtool-ip919-sample-report.pdf', 'application/pdf'],
+      ['xtool-ip919-sample-livedata.csv', 'text/csv'],
+      ['ford-focus-livedata-test.csv', 'text/csv'],
+    ]) {
+      const bytes = await (await fetch(`/samples/${file}`)).arrayBuffer()
+      const before = saved().length
+      const dt = new DataTransfer()
+      dt.items.add(new File([bytes], file, { type }))
+      input.files = dt.files
+      input.dispatchEvent(new Event('change', { bubbles: true }))
+      let cases = saved()
+      for (let i = 0; i < 60 && cases.length === before; i++) {
+        await new Promise((r) => setTimeout(r, 250))
+        cases = saved()
+      }
+      const added = cases.length > before ? cases[cases.length - 1] : null
+      imports.push({
+        file,
+        saved: Boolean(added),
+        kind: added ? added.report.kind : null,
+        codes: added ? added.report.dtcs.length : null,
+        measurements: added ? added.report.measurements.length : null,
+        recordings: added && added.report.recordings ? added.report.recordings.length : 0,
+      })
+    }
+    return { atStart, imports, ok: imports.every((x) => x.saved) }
+  }, 30000)
+
+  // One real question through the backend, when the run asks for it
+  // (--self-test-ask): what the AI said, or the sentence the mechanic would hear.
+  if (askText) {
+    await step('aiAsk', async () => {
+      const { ws } = await dial(true)
+      if (!ws) return { error: 'socket would not open' }
+      const t0 = performance.now()
+      const frames = []
+      const end = await new Promise((ok) => {
+        ws.onmessage = (e) => {
+          const f = JSON.parse(e.data)
+          frames.push(f.type)
+          if ((f.type === 'done' || f.type === 'error') && f.ask === 'selftest-ask') ok(f)
+        }
+        ws.send(JSON.stringify({ type: 'ask', id: 'selftest-ask', text: askText, mode: 'fast' }))
+      })
+      ws.close()
+      return {
+        ms: Math.round(performance.now() - t0),
+        outcome: end.type,
+        text: end.type === 'done' ? end.text : null,
+        error: end.type === 'error' ? end.message : null,
+        code: end.code || null,
+        frames: [...new Set(frames)],
+      }
+    }, 120000)
+  }
 
   await step('localStt', async () => {
     const stt = window.__jarvisStt
@@ -464,7 +546,7 @@ function clipsFrom(dir) {
     .map((f) => ({ name: f, b64: fs.readFileSync(path.join(dir, f)).toString('base64') }))
 }
 
-async function runSelfTest({ win, out, audioDir, sttDevice, bridgeUrl, garage, extra, log }) {
+async function runSelfTest({ win, out, audioDir, sttDevice, askText, bridgeUrl, garage, extra, log }) {
   const started = Date.now()
   let report
   try {
@@ -520,7 +602,7 @@ async function runSelfTest({ win, out, audioDir, sttDevice, bridgeUrl, garage, e
 
     const clips = clipsFrom(audioDir)
     const page = await win.webContents.executeJavaScript(
-      `(${inPage.toString()})(${JSON.stringify(clips)}, ${JSON.stringify(bridgeUrl)}, ${JSON.stringify(sttDevice || '')})`,
+      `(${inPage.toString()})(${JSON.stringify(clips)}, ${JSON.stringify(bridgeUrl)}, ${JSON.stringify(sttDevice || '')}, ${JSON.stringify(askText || '')})`,
       true,
     )
 

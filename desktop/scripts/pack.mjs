@@ -26,6 +26,7 @@ import yaml from 'js-yaml'
 import { sourceState, verifyDist } from '../../scripts/build-manifest.mjs'
 import { stamp } from './stamp-build.mjs'
 import { bundleGarage } from './bundle-garage.mjs'
+import { bundleBackend } from './bundle-backend.mjs'
 
 const installer = process.argv.includes('--installer')
 const pkg = JSON.parse(readFileSync('package.json', 'utf8'))
@@ -36,6 +37,8 @@ const source = sourceState()
 const built = verifyDist('dist', source)
 // Garage records' host, rebuilt from the source being packaged (it is not in dist/).
 await bundleGarage()
+// The backend the app runs itself (bridge/), rebuilt from the same source.
+await bundleBackend()
 const info = stamp(process.env, { source: source.fingerprint, interfaceBuiltAt: built.builtAt })
 const test = info.channel === 'test'
 

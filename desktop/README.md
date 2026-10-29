@@ -12,13 +12,13 @@ There are **two builds**, and they are not the same product:
 | Interface (reactor, panels, PDF/CSV import, history, voice UI) | yes, bundled | yes, bundled |
 | Voice input (on-device speech recognition) | yes | yes |
 | Voice output (Windows voices, e.g. Microsoft George) | yes | yes |
-| The brain (bridge + Claude) | **started for you in WSL**, on your Claude Code login | **not included** — looks for a bridge at 127.0.0.1:8787 and says "offline" if there is none |
-| Needs WSL / Node / Claude Code on the PC | yes | no to run the window; yes for answers, until the production backend exists |
+| The brain (bridge + Claude) | **started for you in WSL**, on your Claude Code login | **inside the app** — the bridge, bundled, runs as JARVIS.exe's own utility process and answers with the **Claude API** through the JARVIS AI service (see below) |
+| Needs WSL / Node / Claude Code on the PC | yes | **no** — but answers need an AI service address and this PC's credential; without them every question gets "AI is not set up" and everything else works |
 | Code signed | no | no |
 
-The installer is a real, installable Windows build of everything *except* the
-brain. Making it independent of WSL and Claude Code is the production backend
-work described at the end.
+The installer runs on its own. What it cannot do by itself is answer
+questions: that needs the hosted JARVIS AI service, which does not exist yet
+(see "The production backend" at the end).
 
 ## Commands (run in WSL, from the repo)
 
@@ -29,6 +29,8 @@ npm run desktop:install-dev   # copy it to %LOCALAPPDATA%\Programs\JARVIS-Dev,
                               # (refuses a build that is not JARVIS, has an update
                               # channel, or is older than the checked-out source)
 npm run desktop:selftest      # launch it on Windows, run the checks, print a report
+npm run desktop:standalone-test # packaged app on Windows without WSL: fresh PC,
+                              # AI service reachable (a local stand-in), AI down
 npm run desktop:installer     # pack + build release/JARVIS-Automotive-Setup-<v>.exe
 npm run desktop:dev           # Linux Electron under WSLg, for quick shell work
 npm run desktop:icon          # re-render desktop/build/icon.* from icon.svg
@@ -188,37 +190,73 @@ cloud if you switch to one.
 
 ## The production backend (what makes the installer standalone)
 
-Today the brain is `bridge/server.mjs` running the **Claude Agent SDK on the
-developer's Claude Code login**. That is fine for development and must not ship:
-a client PC has no Claude Code, no WSL, and must never hold an Anthropic API
-key (it would be extractable from the install).
+The development build's brain is `bridge/server.mjs` on the **Claude Agent SDK
+and the developer's Claude Code login**. That stays development-only: the Agent
+SDK docs say "Unless previously approved, Anthropic does not allow third party
+developers to offer claude.ai login or rate limits for their products, including
+agents built on the Claude Agent SDK", and a garage PC has no Claude Code anyway.
+A client PC must also never hold the organisation's Anthropic API key: anything
+in an install can be extracted.
 
-Plan:
+What a standalone install runs instead (`bridge.mode: "embedded"`, the default):
 
-1. **Hosted JARVIS API** (your server, not the client): holds the Anthropic API
-   key in a secret manager, runs the agent loop with the Claude API (or the
-   Agent SDK authenticated with an API key), and exposes the same WebSocket
-   frame protocol the interface already speaks (`src/lib/bridge.ts`), so the
-   interface needs no rewrite. Per-user/per-workshop auth, rate limits, spend
-   caps, audit log of tool calls.
-2. **Tools move with it.** Web search/fetch become server-side tools; the
-   interface tools (`display`, `ui`, `show_visuals`, `open_website`, camera)
-   already round-trip over the socket and keep working. Local-machine tools
-   (Chrome extension, shell, phone) stay development-only.
-3. **Client auth.** Sign-in through the system browser (OAuth device or PKCE
-   flow), refresh token stored with Electron `safeStorage` (Windows DPAPI),
-   short-lived access token on the socket. The bridge's origin check is
-   replaced by real authentication.
-4. **Local services in the app.** Anything that must stay on the PC (speech
-   proxy, image/page proxy, `/file`) runs as an Electron `utilityProcess`
-   (works with the RunAsNode fuse off), bound to 127.0.0.1 with a per-launch
-   secret — the `embedded` mode slot in `lib/bridge.cjs`.
-5. **Distribution.** Code-signing certificate (unsigned installers trigger
-   SmartScreen), auto-update (electron-updater + a release feed), the speech
-   model bundled for offline first run, crash reporting.
+```
+Garage PC (Windows only)                               Your server (to build)
+┌──────────────────────────────────────────────┐       ┌───────────────────────────┐
+│ JARVIS.exe main: window, garage records, IPC │       │ JARVIS AI service (https) │
+│  ├ credential store (DPAPI, lib/credentials) │       │  - checks the garage's    │
+│  └ utility process: bundled bridge           │ https │    token (revocable)      │
+│     127.0.0.1:8787, key per launch           │──────►│  - per-garage limits/caps │
+│     provider "anthropic" (bridge/providers)  │Bearer │  - holds the Anthropic API│
+│     JARVIS tools in process, no shell/files  │ token │    key, forwards to the   │
+└──────────────────────────────────────────────┘       │    Claude Messages API    │
+                                                       └───────────────────────────┘
+```
 
-Until (1) exists, the development build is the way to use JARVIS with Claude,
-and it keeps using your Claude Code connection exactly as before.
+* **Provider interface** (`bridge/providers/index.mjs`): `claude-code` (dev,
+  the default for `npm start`), `anthropic` (Claude API), `none`. The
+  `anthropic` provider (`anthropic.mjs`) answers the same `query()` contract
+  as the Agent SDK, so the socket protocol, turn gate, speech and every JARVIS
+  tool are unchanged. Web search/fetch become the API's server tools; there is
+  no shell, no file access and no developer MCP server.
+* **Credentials.** Never in the installer. Each PC stores its own, encrypted
+  with Windows DPAPI under the signed-in user (`%APPDATA%\JARVIS\ai-credential.json`).
+  Until a sign-in screen exists, provide it once by starting JARVIS with
+  `JARVIS_AI_TOKEN` set (a per-installation service token); it is encrypted and
+  removed from the environment. `JARVIS_AI_API_KEY` (an Anthropic API key sent
+  straight to the Claude API) is for a developer testing on their own PC only.
+  The credential reaches the backend over the utility-process port, never
+  through the environment, argv or a log.
+* **Service address.** `ai.baseUrl` in `jarvis-desktop.json` (https only). A
+  service token is never sent anywhere else.
+* **Errors.** Each failure (not set up, bad credential, forbidden, rate limited,
+  service trouble, no internet, timeout) is one plain spoken sentence that says
+  garage records still work (`bridge/providers/errors.mjs`).
+* **Local exposure.** One listening socket, 127.0.0.1:8787. The agent socket
+  also needs the per-launch key (offered as a WebSocket subprotocol, so it is in
+  no URL), because the Origin check cannot stop another local program. A taken
+  port ends the backend with status 78 and a plain message, not a restart
+  loop. The backend is a child of the app and ends with it.
+* **Testing without paying.** `bridge/providers/fake-claude.mjs` speaks the
+  Messages API's streaming format. `npm test` runs the real bridge against it;
+  `npm run desktop:standalone-test` runs the packaged app on Windows against it
+  (fresh PC, service reachable, service down), sampling processes and ports.
+  Neither produces or proves a real Claude answer.
+
+Still to build before garages use it:
+
+1. **The JARVIS AI service**: HTTPS, authenticates installation tokens, per-garage
+   rate limits and spend caps, an audit log, and forwards streaming
+   `POST /v1/messages` to the Claude API with your organisation's API key from
+   a secret manager. Anthropic's Commercial Terms apply; usage is billed per
+   token to that API account.
+2. **Sign-in / activation** in the app instead of the environment variable
+   (device or PKCE flow in the system browser, short-lived tokens).
+3. **Distribution**: code signing (unsigned installers trigger SmartScreen),
+   the update feed, the speech model bundled for offline first run, crash
+   reporting.
+
+The development build is unchanged: WSL mode, your Claude Code login.
 
 ## Building on this machine — what was non-obvious
 

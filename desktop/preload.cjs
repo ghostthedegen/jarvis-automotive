@@ -29,6 +29,8 @@ contextBridge.exposeInMainWorld(
     }),
     /** http://127.0.0.1:<port>, validated in lib/config.cjs. */
     bridgeUrl: arg('jarvis-bridge-url'),
+    /** This launch's key for the agent socket (bridge/server.mjs, CLIENT_KEY). */
+    bridgeKey: () => ipcRenderer.invoke('jarvis:bridge-key'),
     openExternal: (url) => ipcRenderer.invoke('jarvis:open-external', String(url)),
     log: (level, message) => ipcRenderer.send('jarvis:log', String(level), String(message)),
     /** Garage records, kept on this PC (desktop/lib/garage.cjs). */

@@ -67,11 +67,25 @@ test('app scheme paths cannot climb out of the built interface', () => {
   }
 })
 
-test('desktop config: defaults to an external bridge on loopback, starting nothing', () => {
+test('desktop config: defaults to the embedded backend on loopback, Claude API, no service address', () => {
   const c = cfg.loadConfig({ userData: '/nonexistent', resources: '/nonexistent', env: {} })
   assert.equal(c.file, null)
-  assert.deepEqual(c.bridge, { mode: 'external', url: 'http://127.0.0.1:8787', distro: '', repo: '', node: '', writes: false })
+  assert.deepEqual(c.bridge, { mode: 'embedded', url: 'http://127.0.0.1:8787', distro: '', repo: '', node: '', writes: false })
+  assert.deepEqual(c.ai, { provider: 'anthropic', baseUrl: '', model: '' })
   assert.equal(c.devServerUrl, '')
+})
+
+test('desktop config: the AI service must be https (or loopback), and holds nothing secret', () => {
+  const ai = (a) => cfg.normalise({ ai: a }).ai
+  assert.equal(ai({ baseUrl: 'https://ai.example.com/' }).baseUrl, 'https://ai.example.com')
+  assert.equal(ai({ baseUrl: 'http://127.0.0.1:9000' }).baseUrl, 'http://127.0.0.1:9000')
+  assert.equal(ai({ baseUrl: 'http://ai.example.com' }).baseUrl, '')
+  assert.equal(ai({ baseUrl: 'https://u:p@ai.example.com' }).baseUrl, '')
+  assert.equal(ai({ provider: 'claude-code' }).provider, 'anthropic', 'a Claude Code login is WSL mode only')
+  assert.equal(ai({ provider: 'none' }).provider, 'none')
+  assert.equal(ai({ model: 'claude-opus-5' }).model, 'claude-opus-5')
+  assert.equal(ai({ model: 'gpt-5; rm' }).model, '')
+  assert.equal('apiKey' in ai({ apiKey: 'sk-ant-x' }), false)
 })
 
 test('desktop config: user data overrides the bundled file, and bad values fall back', () => {
@@ -85,7 +99,7 @@ test('desktop config: user data overrides the bundled file, and bad values fall 
     JSON.stringify({ bridge: { mode: 'rm -rf', url: 'http://evil.example:80', writes: 'yes' }, devServerUrl: 'https://x.test' }),
   )
   const c = cfg.loadConfig({ userData: dir, resources: res, env: {} })
-  assert.equal(c.bridge.mode, 'external')
+  assert.equal(c.bridge.mode, 'embedded')
   assert.equal(c.bridge.url, 'http://127.0.0.1:8787')
   assert.equal(c.bridge.writes, false)
   assert.equal(c.devServerUrl, '')
@@ -161,4 +175,213 @@ test('wsl.exe failing to spawn is treated as an exit, not a 90-second wait', asy
   await sup.stop() // cancels the scheduled restart
   assert.ok(Date.now() - t0 < 5000, 'start() waited for a process that never existed')
   assert.ok(statuses.includes('restarting'), statuses.join(' > '))
+})
+
+test('the WSL launch carries the socket key, and main.log never shows it', async () => {
+  const args = bridge.wslArgs({ url: 'http://127.0.0.1:8787', repo: '/r', node: '/n', clientKey: 'secret-key-123' })
+  assert.ok(args.includes('JARVIS_CLIENT_KEY=secret-key-123'))
+  const lines = []
+  const sup = bridge.createBridgeSupervisor({
+    config: { ...dead, clientKey: 'secret-key-123' },
+    log: { ...quiet, info: (m) => lines.push(m) },
+    bridgeLog: quiet,
+    spawnImpl: () => {
+      const p = fakeChild()
+      setImmediate(() => p.emit('error', new Error('ENOENT')))
+      return p
+    },
+  })
+  await sup.start()
+  await sup.stop()
+  assert.ok(lines.some((l) => l.includes('JARVIS_CLIENT_KEY=…')))
+  assert.ok(!lines.some((l) => l.includes('secret-key-123')))
+})
+
+// -- the embedded backend, with a fake utility process -----------------------
+
+function fakeUtility() {
+  const p = new EventEmitter()
+  p.stdout = new EventEmitter()
+  p.stderr = new EventEmitter()
+  p.posted = []
+  p.postMessage = (m) => p.posted.push(m)
+  p.kill = () => {
+    setImmediate(() => p.emit('exit', 0))
+    return true
+  }
+  setImmediate(() => p.emit('spawn'))
+  return p
+}
+
+const embedded = {
+  mode: 'embedded',
+  url: 'http://127.0.0.1:1',
+  modulePath: '/app/desktop/lib/backend/server.mjs',
+  clientKey: 'k'.repeat(43),
+  ai: { provider: 'anthropic', baseUrl: 'https://ai.example.com', model: '' },
+}
+
+test('embedded: the backend is forked with a clean environment and gets its secrets over the port', async () => {
+  const forks = []
+  const sup = bridge.createBridgeSupervisor({
+    config: embedded,
+    log: quiet,
+    bridgeLog: quiet,
+    spawnImpl: () => assert.fail('embedded mode must never run wsl.exe'),
+    forkImpl: (file, args, opts) => {
+      const p = fakeUtility()
+      forks.push({ file, opts, p })
+      setImmediate(() => p.emit('exit', 1))
+      return p
+    },
+    getSecrets: () => ({ kind: 'token', value: 'jvs_token_0123456789abcdef' }),
+  })
+  await sup.start()
+  await sup.stop()
+  const [first] = forks
+  assert.equal(first.file, embedded.modulePath)
+  assert.equal(first.opts.env.JARVIS_BRIDGE_HOST, '127.0.0.1')
+  assert.equal(first.opts.env.JARVIS_AI_PROVIDER, 'anthropic')
+  assert.equal(first.opts.env.JARVIS_AI_BASE_URL, 'https://ai.example.com')
+  for (const v of Object.values(first.opts.env)) assert.doesNotMatch(String(v), /jvs_token|k{43}/, 'no secret in the environment')
+  assert.deepEqual(first.p.posted, [{ clientKey: embedded.clientKey, ai: { kind: 'token', value: 'jvs_token_0123456789abcdef' } }])
+})
+
+test('embedded: the environment is built from scratch, so a developer API key never leaks in', () => {
+  const env = bridge.embeddedEnv(embedded, { PATH: 'C:\\Windows', ANTHROPIC_API_KEY: 'sk-ant-dev', JARVIS_AI_TOKEN: 'x', NODE_OPTIONS: '--inspect' })
+  assert.equal(env.PATH, 'C:\\Windows')
+  assert.equal(env.ANTHROPIC_API_KEY, undefined)
+  assert.equal(env.JARVIS_AI_TOKEN, undefined)
+  assert.equal(env.NODE_OPTIONS, undefined)
+  assert.equal(env.JARVIS_ALLOW_WRITES, undefined)
+})
+
+test('embedded: a taken port is reported once, with no restart loop', async () => {
+  let forks = 0
+  const statuses = []
+  const sup = bridge.createBridgeSupervisor({
+    config: embedded,
+    log: quiet,
+    bridgeLog: quiet,
+    onStatus: (s) => statuses.push(s),
+    forkImpl: () => {
+      forks++
+      const p = fakeUtility()
+      setImmediate(() => p.emit('exit', bridge.EXIT_PORT_IN_USE))
+      return p
+    },
+  })
+  await sup.start()
+  await new Promise((r) => setTimeout(r, 2500))
+  await sup.stop()
+  assert.equal(forks, 1)
+  assert.equal(statuses.at(-1).state, 'failed')
+  assert.match(statuses.at(-1).detail, /port 1 is used by another program/)
+})
+
+test('embedded: a build without a backend says so instead of hanging', async () => {
+  const sup = bridge.createBridgeSupervisor({ config: { ...embedded, modulePath: '' }, log: quiet, bridgeLog: quiet })
+  const s = await sup.start()
+  assert.equal(s.state, 'failed')
+})
+
+test('embedded: quitting ends the backend the app started', async () => {
+  let proc
+  const sup = bridge.createBridgeSupervisor({
+    config: embedded,
+    log: quiet,
+    bridgeLog: quiet,
+    forkImpl: () => (proc = fakeUtility()),
+  })
+  const starting = sup.start()
+  await new Promise((r) => setTimeout(r, 50))
+  let exited = false
+  proc.once('exit', () => (exited = true))
+  await sup.stop()
+  await starting
+  assert.equal(exited, true)
+})
+
+// -- the credential store, with a fake safeStorage ---------------------------
+
+import credentials from './lib/credentials.cjs'
+import { readFileSync } from 'node:fs'
+
+const fakeSafe = (available = true) => ({
+  isEncryptionAvailable: () => available,
+  encryptString: (s) => Buffer.from(`enc:${Buffer.from(s).toString('hex')}`),
+  decryptString: (b) => {
+    const t = b.toString()
+    if (!t.startsWith('enc:')) throw new Error('not ours')
+    return Buffer.from(t.slice(4), 'hex').toString()
+  },
+})
+
+test('credentials: stored encrypted, read back, never in plain text', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'jarvis-cred-'))
+  const store = credentials.createCredentialStore({ dir, safeStorage: fakeSafe(), log: quiet })
+  assert.equal(store.load(), null)
+  assert.equal(store.save({ kind: 'token', value: 'jvs_token_0123456789abcdef' }), true)
+  assert.doesNotMatch(readFileSync(store.file, 'utf8'), /jvs_token/)
+  assert.deepEqual(store.load(), { kind: 'token', value: 'jvs_token_0123456789abcdef' })
+})
+
+test('credentials: no encryption, no storage; bad values refused', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'jarvis-cred-'))
+  const plain = credentials.createCredentialStore({ dir, safeStorage: fakeSafe(false), log: quiet })
+  assert.equal(plain.save({ kind: 'token', value: 'jvs_token_0123456789abcdef' }), false)
+  assert.equal(plain.load(), null)
+  const store = credentials.createCredentialStore({ dir, safeStorage: fakeSafe(), log: quiet })
+  assert.equal(store.save({ kind: 'token', value: 'short' }), false)
+  assert.equal(store.save({ kind: 'password', value: 'jvs_token_0123456789abcdef' }), false)
+  assert.equal(store.save({ kind: 'token', value: 'has a space in it 0123456789' }), false)
+})
+
+test('credentials: a file another account encrypted is ignored, not trusted', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'jarvis-cred-'))
+  writeFileSync(path.join(dir, 'ai-credential.json'), JSON.stringify({ v: 1, kind: 'token', data: Buffer.from('someone else').toString('base64') }))
+  const store = credentials.createCredentialStore({ dir, safeStorage: fakeSafe(), log: quiet })
+  assert.equal(store.load(), null)
+})
+
+test('credentials: a token handed over in the environment is stored and removed from it', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'jarvis-cred-'))
+  const store = credentials.createCredentialStore({ dir, safeStorage: fakeSafe(), log: quiet })
+  const env = { JARVIS_AI_TOKEN: ' jvs_token_0123456789abcdef ', OTHER: '1' }
+  assert.equal(store.importFromEnv(env), true)
+  assert.deepEqual(env, { OTHER: '1' })
+  assert.equal(store.load().value, 'jvs_token_0123456789abcdef')
+})
+
+test('credentials: a write that fails is logged and refused, never thrown', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'jarvis-cred-'))
+  const broken = { ...fakeSafe(), encryptString: () => { throw Object.assign(new Error('disk full'), { code: 'ENOSPC' }) } }
+  const warnings = []
+  const store = credentials.createCredentialStore({ dir, safeStorage: broken, log: { ...quiet, warn: (m) => warnings.push(m) } })
+  const env = { JARVIS_AI_TOKEN: 'jvs_token_0123456789abcdef' }
+  assert.equal(store.importFromEnv(env), false)
+  assert.equal(env.JARVIS_AI_TOKEN, undefined)
+  assert.match(warnings.join(), /ENOSPC/)
+  assert.doesNotMatch(warnings.join(), /jvs_token/)
+})
+
+test("a backend keyed to another launch is not reused: this window's key would be refused", async () => {
+  const http = await import('node:http')
+  const other = http.createServer((req, res) => res.end(JSON.stringify({ ok: true, keyed: true })))
+  await new Promise((r) => other.listen(0, '127.0.0.1', r))
+  try {
+    let forks = 0
+    const sup = bridge.createBridgeSupervisor({
+      config: { ...embedded, url: `http://127.0.0.1:${other.address().port}` },
+      log: quiet,
+      bridgeLog: quiet,
+      forkImpl: () => (forks++, fakeUtility()),
+    })
+    const s = await sup.start()
+    assert.equal(s.state, 'failed')
+    assert.match(s.detail, /another JARVIS backend/)
+    assert.equal(forks, 0)
+  } finally {
+    other.close()
+  }
 })

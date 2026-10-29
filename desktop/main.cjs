@@ -29,8 +29,9 @@
  * (refused while the page reports unsaved work) or when they quit.
  */
 
-const { app, BrowserWindow, dialog, ipcMain, net, protocol, session, shell } = require('electron')
+const { app, BrowserWindow, dialog, ipcMain, net, protocol, safeStorage, session, shell, utilityProcess } = require('electron')
 const { spawn } = require('node:child_process')
+const crypto = require('node:crypto')
 const fs = require('node:fs')
 const path = require('node:path')
 const { pathToFileURL } = require('node:url')
@@ -40,6 +41,7 @@ const { loadConfig } = require('./lib/config.cjs')
 const { createBridgeSupervisor } = require('./lib/bridge.cjs')
 const { createUpdater } = require('./lib/updater.cjs')
 const { registerGarage } = require('./lib/garage.cjs')
+const { createCredentialStore } = require('./lib/credentials.cjs')
 const sec = require('./lib/security.cjs')
 
 /**
@@ -80,7 +82,17 @@ const UPDATE_PROBE = BUILD.channel === 'test' ? argValue('update-probe') : ''
 
 // Self-test runs get their own profile, so they never touch the user's saved
 // voice settings or history, and never collide with a running instance's lock.
-if (SELF_TEST) app.setPath('userData', path.join(app.getPath('temp'), 'jarvis-selftest-profile'))
+// --self-test-profile names a fresh one, for a run that must start from nothing
+// (desktop/scripts/standalone-test-win.mjs).
+const SELF_TEST_PROFILE = argValue('self-test-profile')
+if (SELF_TEST) {
+  app.setPath(
+    'userData',
+    SELF_TEST_PROFILE && path.isAbsolute(SELF_TEST_PROFILE)
+      ? SELF_TEST_PROFILE
+      : path.join(app.getPath('temp'), 'jarvis-selftest-profile'),
+  )
+}
 
 const log = createLog(app.getPath('logs'), 'main')
 const bridgeLog = createLog(app.getPath('logs'), 'bridge', { mirror: false })
@@ -146,6 +158,22 @@ function main() {
   })
   let installing = false
 
+  /**
+   * The bundled backend (desktop/scripts/bundle-backend.mjs). An unpackaged
+   * run without a bundle uses the source, which has node_modules beside it.
+   */
+  const bundledBackend = path.join(__dirname, 'lib', 'backend', 'server.mjs')
+  const modulePath = app.isPackaged || fs.existsSync(bundledBackend)
+    ? bundledBackend
+    : path.join(__dirname, '..', 'bridge', 'server.mjs')
+
+  // Made fresh each launch and given only to this app's window: the agent
+  // socket refuses anyone without it (bridge/server.mjs, CLIENT_KEY).
+  const clientKey = crypto.randomBytes(32).toString('base64url')
+
+  // Self-test runs never read or write the real credential.
+  const credentials = createCredentialStore({ dir: app.getPath('userData'), safeStorage, log })
+
   /** Restart now: refused by the updater while anything is unsaved. */
   async function restartIntoUpdate() {
     session.defaultSession.flushStorageData()
@@ -156,12 +184,14 @@ function main() {
     return true
   }
   const bridge = createBridgeSupervisor({
-    config: config.bridge,
+    config: { ...config.bridge, ai: config.ai, modulePath, clientKey },
     log,
     bridgeLog,
     onStatus: (s) => {
       bridgeStatus = s
     },
+    forkImpl: (file, args, opts) => utilityProcess.fork(file, args, opts),
+    getSecrets: () => credentials.load(),
   })
 
   app.on('second-instance', () => {
@@ -204,6 +234,9 @@ function main() {
       await shell.openExternal(url)
       return true
     })
+    // The agent socket's key, asked for over IPC rather than passed on the
+    // renderer's command line, where any program on the PC could read it.
+    ipcMain.handle('jarvis:bridge-key', (event) => (sec.isTrusted(event.senderFrame?.url ?? '', trusted) ? clientKey : null))
     ipcMain.handle('jarvis:update-state', (event) =>
       sec.isTrusted(event.senderFrame?.url ?? '', trusted) ? { ...updater.state(), commit: BUILD.commit } : null,
     )
@@ -234,6 +267,10 @@ function main() {
       pageLog[lvl](String(message).slice(0, 4000))
     })
 
+    // A credential handed over in the environment is encrypted into the store
+    // and removed from this process before anything is started (credentials.cjs).
+    if (config.bridge.mode === 'embedded') credentials.importFromEnv(process.env)
+
     // The bridge starts in parallel with the window: the boot sequence takes
     // about ten seconds, which covers a cold WSL start.
     const bridgeReady = bridge.start().catch((err) => log.error('bridge start failed', err))
@@ -251,6 +288,7 @@ function main() {
           out: SELF_TEST,
           audioDir: argValue('self-test-audio'),
           sttDevice: argValue('self-test-stt-device'),
+          askText: decodeURIComponent(argValue('self-test-ask')),
           bridgeUrl: config.bridge.url,
           garage,
           log,

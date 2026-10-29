@@ -21,6 +21,8 @@ export type DesktopApi = {
   readonly versions: { readonly app: string; readonly electron: string; readonly chrome: string }
   /** The bridge the desktop app is supervising, e.g. http://127.0.0.1:8787. */
   readonly bridgeUrl: string
+  /** This launch's key for the agent socket; see bridgeKey() in config.ts. */
+  readonly bridgeKey?: () => Promise<string | null>
   /** Open an http(s) URL in the default browser. False when refused. */
   openExternal: (url: string) => Promise<boolean>
   /** Write a line to the desktop app's log file. */

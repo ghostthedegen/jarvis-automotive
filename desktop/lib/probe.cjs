@@ -98,10 +98,12 @@ async function bridgeInPage(url) {
 }
 
 /** Runs in the page: one question to Claude, the way the interface asks. */
-function claudeInPage(url) {
+async function claudeInPage(url) {
+  const key = (window.jarvisDesktop && window.jarvisDesktop.bridgeKey && (await window.jarvisDesktop.bridgeKey())) || ''
   return new Promise((resolve) => {
     const id = `update-probe-${Date.now()}`
-    const ws = new WebSocket(`${url.replace(/^http/, 'ws')}/ws`)
+    const target = `${url.replace(/^http/, 'ws')}/ws`
+    const ws = key ? new WebSocket(target, ['jarvis.v1', `jarvis-key.${key}`]) : new WebSocket(target)
     let text = ''
     const done = (r) => {
       clearTimeout(timer)
