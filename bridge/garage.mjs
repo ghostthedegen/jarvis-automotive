@@ -72,6 +72,7 @@ const schema = {
       'find_customer',
       'update_customer',
       'add_vehicle',
+      'add_customer_vehicle',
       'find_vehicle',
       'update_vehicle',
       'link_vehicle',
@@ -94,6 +95,7 @@ Use it whenever the mechanic asks to add, find, update or show a customer, a veh
 Rules:
 - Put in only what the mechanic said. Never invent or complete a phone number, registration, date, amount or name; leave the field out instead.
 - "this customer", "this vehicle", "the car" → current: true, not a name.
+- A customer named together with a registration they drive ("add James Wilson, his plate is AB12 CDE") → action add_customer_vehicle, with customer {name, phone, email as said} and vehicle {registration, and make/model/year only if said}. One preview covers both; whether the customer is new or already on file is decided on screen, not by you.
 - "add this uploaded receipt" → action add_uploaded_receipt; the receipt's contents are never given to you and you must not ask for them.
 - Never say a change has been saved, added or updated. Say it is on screen to confirm.
 - Never read customer details aloud or repeat them back from memory; they are on screen.

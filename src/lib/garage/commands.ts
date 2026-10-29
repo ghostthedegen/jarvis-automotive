@@ -114,8 +114,105 @@ function details(rest: string): Record<string, string> | null {
     }
   }
   // Only joining words may be left over; anything else means we misread it.
-  if (t.replace(/\b(?:with|and|a|an|the)\b|[,;]/gi, '').trim()) return null
+  if (t.replace(/\b(?:with|and|a|an|the|his|her|their)\b|[,;]/gi, '').trim()) return null
   return out
+}
+
+/** "James Wilson, phone 07700 900123" → the name, and any contact details said after it. */
+function nameAndDetails(body: string): { name: string; extra: Record<string, string> } | null {
+  const split = /^(.+?)(?:,|\s+with\s+|\s+(?=(?:(?:his|her|their)\s+)?(?:phone|mobile|email|post ?code|number|tel)\b))(.*)$/i.exec(body)
+  const ref = customerRef((split ? split[1] : body).trim())
+  if (!ref?.name) return null
+  const extra = split ? details(split[2]) : {}
+  // Speech-to-text often writes names in lower case; typed capitals are kept as written.
+  const name = ref.name === ref.name.toLowerCase() ? ref.name.replace(/(^|[\s'-])(\p{L})/gu, (_, a, b) => a + b.toUpperCase()) : ref.name
+  return extra ? { name, extra } : null
+}
+
+/**
+ * A registration as typed or as speech-to-text wrote it: "GK53 UJL",
+ * "gk53ujl", "GK53-UJL", or spelled out, "G K 5 3 U J L". Uppercased, two
+ * groups kept as written and anything else joined up (the host spaces UK
+ * plates the DVLA way). Null for anything that is not plainly a plate.
+ */
+export function plateFrom(text: string): string | null {
+  const parts = text
+    .trim()
+    .replace(/^(?:is|was)\s+/i, '')
+    .split(/[\s-]+/)
+    .filter(Boolean)
+  if (!parts.length || parts.length > 8) return null
+  // A plate's letter groups are at most three long; "Golf", "Focus" are words.
+  if (!parts.every((p) => /^[A-Z0-9]+$/i.test(p) && !/^[A-Z]{4,}$/i.test(p) && !/^\d{5,}$/.test(p))) return null
+  if (parts.length > 1 && /^(?:a|an|the|is|it)$/i.test(parts[0])) return null
+  const compact = parts.join('').toUpperCase()
+  if (!/^[A-Z0-9]{2,8}$/.test(compact) || !/[A-Z]/.test(compact) || !/\d/.test(compact)) return null
+  return parts.length === 2 ? `${parts[0]} ${parts[1]}`.toUpperCase() : compact
+}
+
+const PLATE_WORD = String.raw`(?:(?:number\s+)?plate|registration(?:\s+number)?|reg(?:\s+(?:number|no\.?))?)`
+
+/** Current, prefix and suffix style UK plates: the only ones taken without a "plate"/"reg" keyword. */
+const UK_PLATE = /^(?:[A-Z]{2}\d{2}[A-Z]{3}|[A-Z]\d{1,3}[A-Z]{3}|[A-Z]{3}\d{1,3}[A-Z])$/
+
+/**
+ * "GK53 UJL", "a Ford Focus, reg GK53 UJL", "a 2018 Ford Focus GK53UJL". Always
+ * with a registration. `keyed`: it followed "plate"/"reg"/"registration", so
+ * any plate shape is taken; after "his car is" or "she drives" only a UK one
+ * is, or "BMW 320" would become a registration.
+ */
+function carWithPlate(text: string, keyed: boolean): Record<string, string | number> | null {
+  const t = text.trim().replace(/^(?:is|was)\s+/i, '')
+  const plate = plateFrom(t)
+  if (plate && (keyed || (UK_PLATE.test(plate.replace(/\s/g, '')) && !MAKES.test(t)))) return { registration: plate }
+  const inner = new RegExp(String.raw`^(.+?)(?:,\s*|\s+)(?:with\s+)?(?:(?:the|its)\s+)?${PLATE_WORD}(?:\s+is)?\s+(.+)$`, 'i').exec(t)
+  // Without a keyword, only a current-style plate at the very end is taken.
+  const bare = inner ? null : /^(.+?)[,\s]+([A-Z]{2}\d{2}\s?[A-Z]{3})$/i.exec(t)
+  const m = inner ?? bare
+  const reg = m && plateFrom(m[2])
+  const car = m && vehicleFrom(m[1].replace(/,$/, ''))
+  if (!reg || !car || car.registration) return null
+  return { ...car, registration: reg }
+}
+
+/** Where the car is said: ", number plate …", " and his reg is …", ", she drives …". */
+const CAR_CLAUSE = new RegExp(
+  String.raw`(?:,\s*|\s+)(?:(?:and|with)\s+)?(?:` +
+    String.raw`(?:(?:his|her|their|the)\s+)?(?:${PLATE_WORD}|car(?:'s)?(?:\s+(?:reg(?:istration)?|plate))?|van|vehicle)(?:\s+(?:is|number))?` +
+    String.raw`|(?:he|she|they)\s+(?:drives?|has|have|owns?|runs?)` +
+    String.raw`)\s+`,
+  'gi',
+)
+
+/** The clause itself said "plate", "reg" or "registration". */
+const PLATE_KEYED = new RegExp(String.raw`\b${PLATE_WORD}\b`, 'i')
+
+/** First words that make "add a Ford Focus reg …" a car, not a customer called Ford Focus. */
+const MAKES =
+  /^(?:ford|vauxhall|volkswagen|vw|bmw|audi|mercedes(?:-benz)?|merc|toyota|nissan|honda|peugeot|renault|citroen|citroën|fiat|kia|hyundai|skoda|seat|mini|mazda|volvo|land|range|jaguar|tesla|suzuki|mitsubishi|lexus|porsche|dacia|subaru|jeep|alfa|smart|transit|golf|polo|corsa|astra|focus|fiesta)\b/i
+
+/**
+ * "Add James Wilson, phone 07700 900123, number plate GK53 UJL": a customer
+ * and the car they drive, as one request. Needs a name the parser is sure of
+ * and a registration; anything less is left for the other patterns.
+ */
+function customerWithCar(t: string): GarageCommand | null {
+  const m = /^(?:add|create|register|save|new)(?: a)?(?: new)?( customer(?: record)?)?(?: (?:called|named|for))?\s+(.+)$/i.exec(t)
+  if (!m) return null
+  const said = m[1] !== undefined
+  const body = m[2]
+  // Latest first, so the longest name wins: "James Van Dyke, plate …" is not
+  // "James", who drives a "Dyke".
+  for (const c of [...body.matchAll(CAR_CLAUSE)].reverse()) {
+    const head = body.slice(0, c.index).trim()
+    const vehicle = carWithPlate(body.slice(c.index + c[0].length), PLATE_KEYED.test(c[0]))
+    const who = vehicle && nameAndDetails(head)
+    if (!vehicle || !who) continue
+    // "add a Ford Focus reg AB12 CDE" names a car, not a person, unless they said "customer".
+    if (!said && MAKES.test(who.name)) return null
+    return { kind: 'action', action: { type: 'add_customer_vehicle', customer: { name: who.name, ...who.extra }, vehicle } }
+  }
+  return null
 }
 
 const FIELD: Record<string, string> = {
@@ -181,16 +278,14 @@ export function matchGarageCommand(said: string, { pending = false } = {}): Gara
   }
   if (/^(?:undo|reverse)(?: (?:that|it|the last change|my last change|the last operation))?$/i.test(t)) return { kind: 'undo_last' }
 
+  // add James Wilson, phone 07700 900123, number plate GK53 UJL
+  const both = customerWithCar(t)
+  if (both) return both
+
   // add a new customer called James Wilson [with phone …]
   if ((m = /^(?:add|create|new)(?: a)?(?: new)? customer(?: record)?(?: (?:called|named|for))?\s+(.+)$/i.exec(t))) {
-    const body = m[1]
-    const split = /^(.+?)(?:,|\s+with\s+|\s+(?=(?:phone|mobile|email|post ?code|number|tel)\b))(.*)$/i.exec(body)
-    const name = (split ? split[1] : body).trim()
-    const ref = customerRef(name)
-    if (!ref?.name) return null
-    const extra = split ? details(split[2]) : {}
-    if (!extra) return null
-    return { kind: 'action', action: { type: 'add_customer', customer: { name: ref.name, ...extra } } }
+    const who = nameAndDetails(m[1])
+    return who ? { kind: 'action', action: { type: 'add_customer', customer: { name: who.name, ...who.extra } } } : null
   }
 
   // find customer James Wilson / look up customer 07700…

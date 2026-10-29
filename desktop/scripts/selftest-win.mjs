@@ -20,6 +20,8 @@ const PHRASES = [
   'Hey Jarvis, what does fault code P0301 mean on a Ford Focus?',
   'Hi Jarvis',
   'The engine misfires at idle and the check engine light is flashing.',
+  // Fifth (jarvis_t4.wav): the garage sentence, handed to the command parser (selftest.cjs).
+  'Add James Wilson, phone 07700 900123, number plate GK53 UJL.',
 ]
 
 const ps = (script) =>

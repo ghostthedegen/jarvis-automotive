@@ -14,6 +14,10 @@ understood.
   and **Activity Log**.
 - **Requests in words**, typed or spoken:
   - "Add a new customer called James Wilson" (optionally "with phone … and email …")
+  - "Add James Wilson, phone 07700 900123, number plate GK53 UJL" — customer
+    and vehicle in one preview (see below). Also "his plate is …",
+    "registration …", "reg …", "his car is …", "she drives a Ford Focus, reg …";
+    a spoken plate may be run together or spelled out ("g k 5 3 u j l")
   - "Add a 2018 Ford Focus to James Wilson's vehicles" / "…registration AB18 XYZ to this customer"
   - "Update this vehicle's mileage to 87,000" / "Set the mileage on AB12 CDE to 92k"
   - "Change James Wilson's phone number to …"
@@ -105,6 +109,27 @@ was there. A reversal is refused if:
 - it would void a customer or vehicle that has vehicles or purchases
   recorded against it since;
 - a backup has been restored since, or the ID now appears on more than one row.
+
+### A customer and their vehicle at once
+
+"Add James Wilson, phone 07700 900123, number plate GK53 UJL" is one preview
+and one confirmation. A registration is enough; make, model and VIN are
+optional. Who the vehicle goes to is decided by the workbook, not guessed:
+
+- a customer whose phone or email matches **and** whose name matches → the
+  vehicle is added to them; nothing about them is changed, and any detail
+  said that differs from their record is shown and needs a tick;
+- a phone or email on file under a **different** name → nothing is planned;
+  the mechanic is shown that customer and chooses them or checks the number;
+- the name alone matching a customer, with no phone or email said → the
+  mechanic chooses from the matches (or says a phone number to add a new one);
+- the same name with a different phone or email → a new customer, flagged as
+  a possible duplicate that needs a tick;
+- otherwise → a new customer and the vehicle, linked.
+
+A registration or VIN already recorded blocks the whole thing. Both records
+go into the workbook in the same save, so a failure leaves neither; reversing
+the operation voids both.
 
 The operations journal is read line by line: a line torn by a crash is
 skipped and counted on the Activity tab, and the rest stay reversible.

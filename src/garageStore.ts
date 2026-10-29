@@ -313,7 +313,9 @@ export async function choose(id: string): Promise<Told> {
   const a = structuredClone(c.action) as Action & Record<string, unknown>
   const pick = { id }
   if (c.role === 'customer') {
-    if ('customer' in a) a.customer = pick
+    // A combined add keeps what was said, so the host can still flag details that differ from the chosen record.
+    if (a.type === 'add_customer_vehicle') a.customer = { ...(a.customer as object), ...pick }
+    else if ('customer' in a) a.customer = pick
   } else if (a.type === 'add_vehicle') {
     // add_vehicle has no vehicle reference; a vehicle choice never comes from it.
   } else if ('vehicle' in a) a.vehicle = pick
@@ -335,11 +337,12 @@ export async function commit(): Promise<Told> {
   try {
     const r = await garage<CommitResult>('commit', { planId: p.plan.planId, acknowledged: p.acknowledged })
     const labels = r.changes.map((c) => c.label).join(', ')
+    const what = r.summary ? r.summary.replace(/\.$/, '') : `${r.title}${labels ? ` — ${labels}` : ''}`
     useGarage.setState({
       pending: null,
       outcome: {
         kind: 'ok',
-        text: `Saved: ${r.title}${labels ? ` — ${labels}` : ''}. Backup taken first.${r.reversible ? '' : ' (This one cannot be reversed automatically.)'}`,
+        text: `Saved: ${what}. Backup taken first.${r.reversible ? '' : ' (This one cannot be reversed automatically.)'}`,
         opId: r.opId,
         reversible: r.reversible,
       },
@@ -448,6 +451,14 @@ export async function proposeFromModel(raw: unknown): Promise<string> {
     case 'add_vehicle':
       action = { type: 'add_vehicle', ...(customer ? { customer } : {}), vehicle: { ...pickFields(r.vehicle, VEHICLE_KEYS), ...pickFields(values, VEHICLE_KEYS) } }
       break
+    case 'add_customer_vehicle': {
+      // Both records have notes; loose `values` notes belong to neither for certain.
+      const shared = (keys: string[]) => keys.filter((k) => k !== 'notes')
+      const fields = { ...pickFields(r.customer, CUSTOMER_KEYS), ...pickFields(values, shared(CUSTOMER_KEYS)) }
+      const car = { ...pickFields(r.vehicle, VEHICLE_KEYS), ...pickFields(values, shared(VEHICLE_KEYS)) }
+      if (fields.name && car.registration) action = { type: 'add_customer_vehicle', customer: fields, vehicle: car }
+      break
+    }
     case 'find_vehicle':
       if (query || vehicle?.registration) action = { type: 'find_vehicle', query: query ?? vehicle!.registration! }
       break

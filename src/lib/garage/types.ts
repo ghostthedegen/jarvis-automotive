@@ -139,6 +139,8 @@ export type CommitResult = {
   ok: true
   opId: string
   title: string
+  /** What was saved, in a sentence, when the host has one (combined adds). */
+  summary: string | null
   changes: { op: string; type: RecordType; id: string; label: string }[]
   focus: Focus | null
   backup: string
@@ -156,6 +158,12 @@ export type Action =
   | { type: 'find_customer'; query: string }
   | { type: 'update_customer'; customer: CustomerRef; changes: Record<string, string> }
   | { type: 'add_vehicle'; customer?: CustomerRef; vehicle: Record<string, string | number> }
+  | {
+      type: 'add_customer_vehicle'
+      /** `id` only once the mechanic has chosen an existing customer. */
+      customer: { id?: string; name?: string; phone?: string; email?: string; address?: string; postcode?: string; notes?: string }
+      vehicle: Record<string, string | number>
+    }
   | { type: 'find_vehicle'; query: string }
   | { type: 'update_vehicle'; vehicle: VehicleRef; changes: Record<string, string | number> }
   | { type: 'link_vehicle'; vehicle: VehicleRef; customer: CustomerRef }

@@ -71,6 +71,16 @@ export const actionSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('find_customer'), query: str(120).min(1) }),
   z.object({ type: z.literal('update_customer'), customer: customerRef, changes: customerFields }),
   z.object({ type: z.literal('add_vehicle'), customer: customerRef.optional(), vehicle: vehicleFields }),
+  /**
+   * "Add James Wilson, phone …, number plate GK53 UJL": the customer is found
+   * or created and the vehicle added to them, in one preview and one save.
+   * `customer.id` is set only when the mechanic has chosen an existing record.
+   */
+  z.object({
+    type: z.literal('add_customer_vehicle'),
+    customer: customerFields.extend({ id: opt(20) }).refine((c) => c.id || c.name, 'The customer needs a name.'),
+    vehicle: vehicleFields,
+  }),
   z.object({ type: z.literal('find_vehicle'), query: str(60).min(1) }),
   z.object({ type: z.literal('update_vehicle'), vehicle: vehicleRef, changes: vehicleFields }),
   z.object({ type: z.literal('link_vehicle'), vehicle: vehicleRef, customer: customerRef }),
@@ -103,13 +113,14 @@ export const actionSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('undo'), opId: str(20) }),
 ])
 
-export const WRITE_ACTIONS = new Set(['add_customer', 'update_customer', 'add_vehicle', 'update_vehicle', 'link_vehicle', 'add_purchase', 'undo'])
+export const WRITE_ACTIONS = new Set(['add_customer', 'update_customer', 'add_vehicle', 'add_customer_vehicle', 'update_vehicle', 'link_vehicle', 'add_purchase', 'undo'])
 
 export const ACTION_TITLES = {
   add_customer: 'Add customer',
   find_customer: 'Find customer',
   update_customer: 'Update customer',
   add_vehicle: 'Add vehicle',
+  add_customer_vehicle: 'Add customer and vehicle',
   find_vehicle: 'Find vehicle',
   update_vehicle: 'Update vehicle',
   link_vehicle: 'Link vehicle to customer',

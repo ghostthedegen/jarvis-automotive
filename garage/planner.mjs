@@ -42,6 +42,9 @@ const active = (r) => r.status !== 'Voided' && !r._noId
  */
 const emailKey = (s) => v.cleanText(s).toLowerCase()
 const vinKey = (s) => v.cleanText(s).toUpperCase().replace(/\s/g, '')
+/** A customer field in the form two spellings of the same detail agree in. */
+const sameKey = (field, s) =>
+  field === 'phone' ? v.phoneKey(s) : field === 'email' ? emailKey(s) : field === 'postcode' ? v.regKey(s) : field === 'name' ? v.nameKey(s) : v.cleanText(s).toLowerCase()
 
 /**
  * What a record says, as a short digest: everything but the row it is on.
@@ -288,6 +291,63 @@ function cleanVehicle(input) {
   return out
 }
 
+/** Active vehicles a new one with `fields` would duplicate. `owner` is who it is for, if anyone yet. */
+function vehicleDuplicates(fields, data, owner) {
+  const out = []
+  for (const x of data.vehicle.filter(active)) {
+    const who = data.customer.find((c) => c.id === x.customerId)?.name
+    if (fields.registration && v.regKey(x.registration) === v.regKey(fields.registration)) {
+      out.push({ strength: 'exact', type: 'vehicle', id: x.id, label: recordLabel('vehicle', x), reason: who ? `same registration, owned by ${who}` : 'same registration' })
+    } else if (fields.vin && vinKey(x.vin) === fields.vin) {
+      out.push({ strength: 'exact', type: 'vehicle', id: x.id, label: recordLabel('vehicle', x), reason: 'same VIN' })
+    } else if (
+      owner && x.customerId === owner.id && !fields.registration && !x.registration &&
+      v.nameKey(x.make) === v.nameKey(fields.make) && v.nameKey(x.model) === v.nameKey(fields.model)
+    ) {
+      out.push({ strength: 'likely', type: 'vehicle', id: x.id, label: recordLabel('vehicle', x), reason: `${owner.name} already has one with no registration` })
+    }
+  }
+  return out
+}
+
+/**
+ * Who a combined customer-and-vehicle add is for: `existing`, a customer
+ * already on file, or null for a new one (with `sameName`, any customers who
+ * merely share the name).
+ *
+ * Only a phone number or email that is already on file identifies someone
+ * without asking, and then only when the name agrees. A name on its own never
+ * does: "James Wilson" with no number, when a James Wilson exists, is handed
+ * back for the mechanic to choose — the car is never filed against the wrong
+ * person, and a second James Wilson is never created by accident.
+ */
+function customerFor(input, given, data) {
+  if (input.id) return { existing: resolveCustomer({ id: input.id }, data), sameName: [] }
+  const all = data.customer.filter(active)
+  const byContact = all.filter(
+    (c) => (given.phone && v.phoneKey(c.phone) === v.phoneKey(given.phone)) || (given.email && emailKey(c.email) === given.email),
+  )
+  if (byContact.length > 1) throw ambiguous('customer', byContact, data, 'that phone number or email')
+  if (byContact.length === 1) {
+    const c = byContact[0]
+    if (v.nameKey(c.name) === v.nameKey(given.name)) return { existing: c, sameName: [] }
+    throw new GarageError(
+      'ambiguous',
+      `That contact detail is already on file for ${c.name}, not ${given.name}. Choose ${c.name} if it is the same person; otherwise check the number or email.`,
+      { role: 'customer', candidates: [candidate('customer', c, data)] },
+    )
+  }
+  const sameName = all.filter((c) => v.nameKey(c.name) === v.nameKey(given.name))
+  if (sameName.length && !given.phone && !given.email) {
+    throw new GarageError(
+      'ambiguous',
+      `${sameName.length === 1 ? 'A customer' : `${sameName.length} customers`} called "${given.name}" ${sameName.length === 1 ? 'is' : 'are'} already on file. Choose one to add the vehicle to, or give a phone number to add a new customer.`,
+      { role: 'customer', candidates: sameName.slice(0, 8).map((c) => candidate('customer', c, data)) },
+    )
+  }
+  return { existing: null, sameName }
+}
+
 /** "ford" -> "Ford", but "BMW" and "McLaren" are left as written. */
 function titleCase(s) {
   if (!s || s !== s.toLowerCase()) return s
@@ -432,19 +492,7 @@ function planInner(action, data, ctx) {
         throw new GarageError('invalid', 'A vehicle needs at least a registration, VIN, make or model.')
       }
       const out = { kind: 'write', ...base }
-      for (const x of data.vehicle.filter(active)) {
-        const who = data.customer.find((c) => c.id === x.customerId)?.name
-        if (fields.registration && v.regKey(x.registration) === v.regKey(fields.registration)) {
-          out.duplicates.push({ strength: 'exact', type: 'vehicle', id: x.id, label: recordLabel('vehicle', x), reason: who ? `same registration, owned by ${who}` : 'same registration' })
-        } else if (fields.vin && vinKey(x.vin) === fields.vin) {
-          out.duplicates.push({ strength: 'exact', type: 'vehicle', id: x.id, label: recordLabel('vehicle', x), reason: 'same VIN' })
-        } else if (
-          owner && x.customerId === owner.id && !fields.registration && !x.registration &&
-          v.nameKey(x.make) === v.nameKey(fields.make) && v.nameKey(x.model) === v.nameKey(fields.model)
-        ) {
-          out.duplicates.push({ strength: 'likely', type: 'vehicle', id: x.id, label: recordLabel('vehicle', x), reason: `${owner.name} already has one with no registration` })
-        }
-      }
+      out.duplicates.push(...vehicleDuplicates(fields, data, owner))
       if (out.duplicates.some((d) => d.strength === 'exact')) {
         out.blocked = 'This vehicle is already recorded. Link or update the existing record instead.'
       } else if (out.duplicates.length) out.requiresAck = true
@@ -460,6 +508,77 @@ function planInner(action, data, ctx) {
       if (owner) rows.unshift({ field: 'customerId', label: 'Owner', before: '', after: `${owner.name} (${owner.id})` })
       out.changes = [{ op: 'insert', type: 'vehicle', id: rec.id, record: rec, label: recordLabel('vehicle', rec), rows: rows.filter((r) => r.field !== 'customerId' || owner) }]
       out.focus = { customerId: owner?.id, vehicleId: rec.id }
+      return out
+    }
+
+    case 'add_customer_vehicle': {
+      const vehicle = cleanVehicle(action.vehicle)
+      if (!vehicle.registration && !vehicle.vin && !vehicle.make && !vehicle.model) {
+        throw new GarageError('invalid', 'A vehicle needs at least a registration, VIN, make or model.')
+      }
+      // After a choice the id says who; what was said is still checked against them.
+      const given = cleanCustomer(action.customer, { partial: Boolean(action.customer.id) })
+      const { existing, sameName } = customerFor(action.customer, given, data)
+      const out = { kind: 'write', ...base, changes: [] }
+
+      let owner = existing
+      if (existing) {
+        mustEdit('customer', existing)
+        out.title = 'Add vehicle to existing customer'
+        // The customer's record is not edited here. Anything said about them
+        // that differs from it is pointed out, not quietly dropped.
+        const differs = Object.keys(given).filter((k) => given[k] && sameKey(k, given[k]) !== sameKey(k, existing[k]))
+        if (differs.length) {
+          out.warnings.push(
+            `${existing.name}'s ${differs.map((k) => headerOf('customer', k).toLowerCase()).join(' and ')} on file ${differs.length === 1 ? 'is' : 'are'} different from what you said, and will not be changed. Update the customer separately if it has changed.`,
+          )
+          out.requiresAck = true
+        }
+      } else {
+        for (const c of sameName) {
+          out.duplicates.push({ strength: 'likely', type: 'customer', id: c.id, label: c.name, reason: 'same name, different contact details' })
+        }
+        if (sameName.length) {
+          out.warnings.push(`A customer called ${sameName[0].name} is already on file with different contact details. Confirming adds a second customer. If it is the same person, cancel and add the vehicle to their record instead.`)
+          out.requiresAck = true
+        }
+        owner = fresh('customer', { ...Object.fromEntries(CUSTOMER_FIELDS.map((k) => [k, ''])), ...given })
+        out.changes.push({ op: 'insert', type: 'customer', id: owner.id, record: owner, label: owner.name, rows: insertRows('customer', owner) })
+      }
+
+      const clash = vehicleDuplicates(vehicle, data, existing)
+      out.duplicates.push(...clash)
+      const exact = clash.find((d) => d.strength === 'exact')
+      if (exact) {
+        const theirs = existing && data.vehicle.find((x) => x.id === exact.id)?.customerId === existing.id
+        out.blocked = theirs
+          ? `${exact.label} is already on ${existing.name}'s record. Nothing needs adding.`
+          : `${exact.label} is already recorded (${exact.reason}). Nothing was linked. If the vehicle has changed hands, link it to the new owner instead.`
+      } else if (clash.length) out.requiresAck = true
+      if (!vehicle.registration) out.warnings.push('No registration given. Add it when you have it, so receipts can be matched to this vehicle.')
+
+      const rec = fresh('vehicle', {
+        ...Object.fromEntries(VEHICLE_FIELDS.map((k) => [k, k === 'year' || k === 'mileage' ? null : ''])),
+        ...vehicle,
+        customerId: owner.id,
+        mileageDate: vehicle.mileage !== undefined && vehicle.mileage !== null ? stamp.slice(0, 10) : '',
+      })
+      const label = recordLabel('vehicle', rec)
+      out.changes.push({
+        op: 'insert',
+        type: 'vehicle',
+        id: rec.id,
+        record: rec,
+        label,
+        rows: [
+          { field: 'customerId', label: 'Owner', before: '', after: existing ? `${owner.name} (${owner.id}, already on file)` : `${owner.name} (new customer above)` },
+          ...insertRows('vehicle', rec).filter((r) => r.field !== 'customerId'),
+        ],
+      })
+      out.summary = existing
+        ? `${label} added and linked to existing customer ${owner.name}.`
+        : `New customer ${owner.name} added, with ${label} linked to them.`
+      out.focus = { customerId: owner.id, vehicleId: rec.id }
       return out
     }
 
@@ -631,6 +750,9 @@ function planUndo(opId, data, ctx, base) {
   }
   const out = { kind: 'write', ...base, undoes: opId, changes: [] }
   const stamp = ctx.now.toISOString()
+  // Records added together (a customer and their vehicle) are voided together,
+  // so one does not count as depending on the other.
+  const voidedTogether = new Set(entry.changes.filter((c) => c.op === 'insert').map((c) => c.id))
   for (const ch of entry.changes) {
     const matches = data[ch.type].filter((r) => r.id === ch.id)
     const rec = matches[0]
@@ -652,7 +774,7 @@ function planUndo(opId, data, ctx, base) {
     // a duplicate that a fresh edit would be refused for, nor leave records
     // pointing at one that is no longer there.
     if (ch.op === 'insert') {
-      const vehicles = ch.type === 'customer' ? data.vehicle.filter((x) => active(x) && x.customerId === rec.id) : []
+      const vehicles = ch.type === 'customer' ? data.vehicle.filter((x) => active(x) && x.customerId === rec.id && !voidedTogether.has(x.id)) : []
       const purchases = data.purchase.filter((x) => active(x) && (ch.type === 'customer' ? x.customerId === rec.id : ch.type === 'vehicle' && x.vehicleId === rec.id))
       if (vehicles.length || purchases.length) {
         const what = [vehicles.length && plural(vehicles.length, 'vehicle'), purchases.length && plural(purchases.length, 'purchase')].filter(Boolean).join(' and ')

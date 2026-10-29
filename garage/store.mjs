@@ -487,6 +487,7 @@ export function createGarageStore({ root, now = () => new Date(), log = () => {}
       ok: true,
       opId,
       title: p.title,
+      summary: p.summary ?? null,
       changes: p.changes.map((c) => ({ op: c.op, type: c.type, id: c.id, label: c.label })),
       focus: p.focus ?? null,
       backup: backupName,

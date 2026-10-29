@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
+import fsp from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { mkdtempSync, mkdirSync, readFileSync, readdirSync, renameSync, utimesSync, writeFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import test from 'node:test'
+import test, { mock } from 'node:test'
 import ExcelJS from 'exceljs'
 import JSZip from 'jszip'
 import { createGarageHost } from './host.mjs'
@@ -114,6 +116,222 @@ test('1-4: create a workbook, add a customer, add and link a vehicle, update its
 
   // A backup was taken before each change.
   assert.equal(readdirSync(path.join(g.root, 'backups', st.active.id)).filter((f) => f.endsWith('.xlsx')).length, 3)
+})
+
+/* ------------------------------------------------- customer and vehicle at once */
+
+const JAMES = { name: 'James Wilson', phone: '07700 900123' }
+const wbFile = (g, st) => path.join(g.root, 'workbooks', `${st.active.id}.xlsx`)
+
+test('a new customer and their registration are saved together, from one preview', async () => {
+  const g = await host()
+  const st = await g.ok('createWorkbook', {})
+  const plan = await g.ok('preview', { action: { type: 'add_customer_vehicle', customer: JAMES, vehicle: { registration: 'gk53ujl' } } })
+  assert.equal(plan.title, 'Add customer and vehicle')
+  assert.equal(plan.blocked, null)
+  assert.equal(plan.requiresAck, false)
+  assert.deepEqual(plan.changes.map((c) => [c.op, c.type]), [['insert', 'customer'], ['insert', 'vehicle']])
+  const owner = plan.changes[1].rows.find((r) => r.field === 'customerId')
+  assert.equal(owner.after, 'James Wilson (new customer above)')
+  assert.ok(plan.changes[1].rows.some((r) => r.field === 'registration' && r.after === 'GK53 UJL'))
+  // No make, model or VIN was asked for.
+  assert.ok(!plan.changes[1].rows.some((r) => ['make', 'model', 'vin'].includes(r.field)))
+
+  const done = await g.ok('commit', { planId: plan.planId })
+  assert.equal(done.summary, 'New customer James Wilson added, with GK53 UJL linked to them.')
+  const rec = await g.ok('records')
+  assert.equal(rec.customers.length, 1)
+  assert.equal(rec.vehicles.length, 1)
+  assert.equal(rec.vehicles[0].customerId, rec.customers[0].id)
+  assert.equal(rec.vehicles[0].registration, 'GK53 UJL')
+  assert.equal(rec.vehicles[0].make, '')
+  assert.equal(rec.activity.length, 2, 'one activity line per record')
+  assert.equal(new Set(rec.activity.map((a) => a.opId)).size, 1, 'both under one operation')
+  assert.equal(readdirSync(path.join(g.root, 'backups', st.active.id)).filter((f) => f.endsWith('.xlsx')).length, 1, 'one save, one backup')
+})
+
+test('a customer already on file with that phone number gets the vehicle; no second customer', async () => {
+  const g = await host()
+  await g.ok('createWorkbook', {})
+  const cus = (await confirm(g, { type: 'add_customer', customer: JAMES })).changes[0].id
+  // The number as said differently still identifies them.
+  const plan = await g.ok('preview', { action: { type: 'add_customer_vehicle', customer: { name: 'james wilson', phone: '+44 7700 900123' }, vehicle: { registration: 'GK53 UJL' } } })
+  assert.equal(plan.title, 'Add vehicle to existing customer')
+  assert.deepEqual(plan.changes.map((c) => c.type), ['vehicle'])
+  assert.equal(plan.requiresAck, false)
+  const done = await g.ok('commit', { planId: plan.planId })
+  assert.equal(done.summary, 'GK53 UJL added and linked to existing customer James Wilson.')
+  const rec = await g.ok('records')
+  assert.equal(rec.customers.length, 1)
+  assert.equal(rec.vehicles[0].customerId, cus)
+})
+
+test('a phone number on file for someone else is never linked silently', async () => {
+  const g = await host()
+  const st = await g.ok('createWorkbook', {})
+  await confirm(g, { type: 'add_customer', customer: { name: 'Sarah Jones', phone: '07700 900123' } })
+  const before = readFileSync(wbFile(g, st))
+  const r = await g.call('preview', { action: { type: 'add_customer_vehicle', customer: JAMES, vehicle: { registration: 'GK53 UJL' } } })
+  assert.equal(r.ok, false)
+  assert.equal(r.error.code, 'ambiguous')
+  assert.match(r.error.message, /already on file for Sarah Jones, not James Wilson/)
+  assert.deepEqual(r.error.details.candidates.map((c) => c.label), ['Sarah Jones'])
+  assert.deepEqual(readFileSync(wbFile(g, st)), before)
+})
+
+test('a name alone that is already on file is handed back to choose; choosing links to that record', async () => {
+  const g = await host()
+  await g.ok('createWorkbook', {})
+  const cus = (await confirm(g, { type: 'add_customer', customer: JAMES })).changes[0].id
+  const r = await g.call('preview', { action: { type: 'add_customer_vehicle', customer: { name: 'James Wilson' }, vehicle: { registration: 'GK53 UJL' } } })
+  assert.equal(r.error.code, 'ambiguous')
+  assert.deepEqual(r.error.details.candidates.map((c) => c.id), [cus])
+  // What the interface sends after the mechanic picks them (garageStore choose()).
+  await confirm(g, { type: 'add_customer_vehicle', customer: { id: cus, name: 'James Wilson' }, vehicle: { registration: 'GK53 UJL' } })
+  const rec = await g.ok('records')
+  assert.equal(rec.customers.length, 1)
+  assert.equal(rec.vehicles[0].customerId, cus)
+})
+
+test('choosing a customer does not drop what was said: differences from their record still need a tick', async () => {
+  const g = await host()
+  await g.ok('createWorkbook', {})
+  const sarah = (await confirm(g, { type: 'add_customer', customer: { name: 'Sarah Jones', phone: '07700 900123' } })).changes[0].id
+  const said = { name: 'James Wilson', phone: '07700 900123', email: 'james@example.com' }
+  const r = await g.call('preview', { action: { type: 'add_customer_vehicle', customer: said, vehicle: { registration: 'GK53 UJL' } } })
+  assert.equal(r.error.code, 'ambiguous')
+  // The mechanic chooses Sarah Jones anyway.
+  const plan = await g.ok('preview', { action: { type: 'add_customer_vehicle', customer: { ...said, id: sarah }, vehicle: { registration: 'GK53 UJL' } } })
+  assert.equal(plan.requiresAck, true)
+  assert.match(plan.warnings[0], /Sarah Jones's name and email on file are different/)
+  assert.equal((await g.call('commit', { planId: plan.planId })).error.code, 'blocked')
+  await g.ok('commit', { planId: plan.planId, acknowledged: true })
+  const rec = await g.ok('records')
+  assert.equal(rec.customers.length, 1)
+  assert.equal(rec.customers[0].name, 'Sarah Jones', 'the chosen record is not edited')
+  assert.equal(rec.vehicles[0].customerId, sarah)
+})
+
+test('the same name with a different phone is a possible duplicate that needs a tick', async () => {
+  const g = await host()
+  await g.ok('createWorkbook', {})
+  await confirm(g, { type: 'add_customer', customer: JAMES })
+  const plan = await g.ok('preview', { action: { type: 'add_customer_vehicle', customer: { name: 'James Wilson', phone: '07700 900999' }, vehicle: { registration: 'GK53 UJL' } } })
+  assert.equal(plan.requiresAck, true)
+  assert.equal(plan.duplicates[0].strength, 'likely')
+  assert.equal((await g.call('commit', { planId: plan.planId })).error.code, 'blocked')
+  await g.ok('commit', { planId: plan.planId, acknowledged: true })
+  assert.equal((await g.ok('records')).customers.length, 2)
+})
+
+test('details that differ from the existing customer are pointed out and left unchanged', async () => {
+  const g = await host()
+  await g.ok('createWorkbook', {})
+  await confirm(g, { type: 'add_customer', customer: { ...JAMES, email: 'james@example.com' } })
+  const plan = await g.ok('preview', {
+    action: { type: 'add_customer_vehicle', customer: { ...JAMES, postcode: 'SW1A 1AA' }, vehicle: { registration: 'GK53 UJL' } },
+  })
+  assert.equal(plan.requiresAck, true)
+  assert.match(plan.warnings[0], /postcode on file is different .* will not be changed/)
+  await g.ok('commit', { planId: plan.planId, acknowledged: true })
+  assert.equal((await g.ok('records')).customers[0].postcode, '')
+})
+
+test('a registration already recorded blocks the whole add, for another owner or the same one', async () => {
+  const g = await host()
+  const st = await g.ok('createWorkbook', {})
+  await confirm(g, { type: 'add_customer_vehicle', customer: { name: 'Sarah Jones', phone: '07700 900456' }, vehicle: { registration: 'GK53 UJL' } })
+  const before = readFileSync(wbFile(g, st))
+
+  const other = await g.ok('preview', { action: { type: 'add_customer_vehicle', customer: JAMES, vehicle: { registration: 'gk53 ujl' } } })
+  assert.match(other.blocked, /already recorded \(same registration, owned by Sarah Jones\)/)
+  assert.equal(other.duplicates.find((d) => d.strength === 'exact').type, 'vehicle')
+  assert.equal((await g.call('commit', { planId: other.planId, acknowledged: true })).error.code, 'blocked')
+
+  const same = await g.ok('preview', { action: { type: 'add_customer_vehicle', customer: { name: 'Sarah Jones', phone: '07700 900456' }, vehicle: { registration: 'GK53UJL' } } })
+  assert.match(same.blocked, /already on Sarah Jones's record/)
+
+  assert.deepEqual(readFileSync(wbFile(g, st)), before, 'neither customer nor vehicle written')
+})
+
+test('a cancelled combined preview saves nothing and cannot be confirmed afterwards', async () => {
+  const g = await host()
+  const st = await g.ok('createWorkbook', {})
+  const before = readFileSync(wbFile(g, st))
+  const plan = await g.ok('preview', { action: { type: 'add_customer_vehicle', customer: JAMES, vehicle: { registration: 'GK53 UJL' } } })
+  await g.ok('cancel', { planId: plan.planId })
+  assert.equal((await g.call('commit', { planId: plan.planId })).error.code, 'expired')
+  assert.deepEqual(readFileSync(wbFile(g, st)), before)
+  const rec = await g.ok('records')
+  assert.equal(rec.customers.length + rec.vehicles.length, 0)
+})
+
+test('when saving fails, neither the customer nor the vehicle is written; a retry then saves both', async () => {
+  const g = await host()
+  const st = await g.ok('createWorkbook', {})
+  const file = wbFile(g, st)
+  const dir = path.dirname(file)
+  const before = readFileSync(file)
+  const action = { type: 'add_customer_vehicle', customer: JAMES, vehicle: { registration: 'GK53 UJL' } }
+
+  // Excel holding the workbook open.
+  const owner = path.join(dir, `~$${st.active.id}.xlsx`)
+  writeFileSync(owner, 'owner')
+  let plan = await g.ok('preview', { action })
+  assert.equal((await g.call('commit', { planId: plan.planId })).error.code, 'locked')
+  assert.deepEqual(readFileSync(file), before)
+  renameSync(owner, path.join(g.root, 'owner-file-moved-aside'))
+
+  // The disk failing the very last step — the rename over the workbook —
+  // after the backup was taken and both records were written and verified.
+  plan = await g.ok('preview', { action })
+  const realRename = fsp.rename
+  mock.method(fsp, 'rename', async (from, to) => {
+    if (to === file) throw Object.assign(new Error('simulated disk failure'), { code: 'EIO' })
+    return realRename(from, to)
+  })
+  syncBuiltinESMExports()
+  let failed
+  try {
+    failed = await g.call('commit', { planId: plan.planId })
+  } finally {
+    mock.restoreAll()
+    syncBuiltinESMExports()
+  }
+  assert.equal(failed.ok, false)
+  assert.equal(failed.error.code, 'io')
+  assert.match(failed.error.message, /Nothing was changed/)
+  assert.deepEqual(readFileSync(file), before, 'workbook untouched')
+  assert.ok(!readdirSync(dir).some((f) => f.endsWith('.tmp')), 'no half-written file left')
+  let rec = await g.ok('records')
+  assert.equal(rec.customers.length + rec.vehicles.length, 0)
+
+  await confirm(g, action)
+  rec = await g.ok('records')
+  assert.equal(rec.customers.length, 1)
+  assert.equal(rec.vehicles[0].customerId, rec.customers[0].id)
+})
+
+test('reversing a combined add voids both records together', async () => {
+  const g = await host()
+  await g.ok('createWorkbook', {})
+  const add = await confirm(g, { type: 'add_customer_vehicle', customer: JAMES, vehicle: { registration: 'GK53 UJL' } })
+  await confirm(g, { type: 'undo', opId: add.opId })
+  const rec = await g.ok('records')
+  assert.deepEqual([rec.customers[0].status, rec.vehicles[0].status], ['Voided', 'Voided'])
+  // Voided records are not duplicates: the same add works again.
+  const again = await g.ok('preview', { action: { type: 'add_customer_vehicle', customer: JAMES, vehicle: { registration: 'GK53 UJL' } } })
+  assert.equal(again.blocked, null)
+  assert.equal(again.duplicates.length, 0)
+})
+
+test('a combined add without a name, or with a malformed plate, is refused', async () => {
+  const g = await host()
+  await g.ok('createWorkbook', {})
+  assert.equal((await g.call('preview', { action: { type: 'add_customer_vehicle', customer: { phone: '07700 900123' }, vehicle: { registration: 'GK53 UJL' } } })).error.code, 'invalid')
+  const bad = await g.call('preview', { action: { type: 'add_customer_vehicle', customer: JAMES, vehicle: { registration: 'HELLO' } } })
+  assert.equal(bad.error.code, 'invalid')
+  assert.match(bad.error.message, /not a vehicle registration/)
 })
 
 test('a lower mileage needs acknowledgement; confirming without it is refused', async () => {

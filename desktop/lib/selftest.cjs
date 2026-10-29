@@ -143,7 +143,7 @@ async function inPage(clips, bridgeUrl, sttDevice) {
  * self-test's throwaway profile. Self-contained: serialised as a string.
  * Returns the workbook id for the Excel checks that follow in the main process.
  */
-async function garageInPage() {
+async function garageInPage(heard) {
   const api = window.jarvisDesktop && window.jarvisDesktop.garage
   const hooks = window.__jarvisGarage
   if (!api || !hooks) return { error: 'garage API or page hooks missing' }
@@ -165,6 +165,16 @@ async function garageInPage() {
     if (!m || m.kind !== 'action') throw new Error(`not understood: ${said}`)
     return m.action
   }
+
+  // Restart: this profile outlives the process, so the workbook the previous
+  // self-test left open is read back here by a new process, from disk.
+  const prior = await call('status')
+  if (prior.active) {
+    const old = await call('records')
+    const car = old.vehicles.find((x) => x.registration === 'GK53 UJL' && x.status !== 'Voided')
+    const owner = car && old.customers.find((c) => c.id === car.customerId)
+    r.restart = { previousWorkbook: prior.active.id, combinedRecordsReloaded: Boolean(owner && owner.name === 'James Wilson' && owner.phone === '07700 900123') }
+  } else r.restart = { previousWorkbook: null }
 
   const st = await call('createWorkbook', { name: 'Self-test Garage' })
   r.workbookId = st.active.id
@@ -270,6 +280,44 @@ async function garageInPage() {
     ms: Math.round(performance.now() - t0), total: ox.total, number: ox.receiptNumber, date: ox.purchaseDate, text: o.text.slice(0, 200),
   })
 
+  // A customer and their registration in one sentence, one confirmation.
+  const counts = async () => {
+    const x = await call('records')
+    return { customers: x.customers.length, vehicles: x.vehicles.length, all: x }
+  }
+  const c0 = await counts()
+  const said = 'Add James Wilson, phone 07700 900123, number plate GK53 UJL.'
+  const p1 = await call('preview', { action: fromSaid(said), source: 'chat' })
+  const one = p1.changes.length === 1 && p1.changes[0].type === 'vehicle' && p1.title === 'Add vehicle to existing customer' && !p1.blocked && !p1.requiresAck
+  const s1 = await call('commit', { planId: p1.planId })
+  const c1 = await counts()
+  const gk = c1.all.vehicles.find((x) => x.registration === 'GK53 UJL')
+  step('C1 combined command matches the existing James Wilson and links GK53 UJL in one confirmation', one && gk && gk.customerId === cusId && c1.customers === c0.customers && c1.vehicles === c0.vehicles + 1, {
+    title: p1.title, changes: p1.changes.length, summary: s1.summary,
+  })
+  const p2 = await call('preview', { action: fromSaid('Add Sarah Jones, phone 07700 900456, she drives GK53 UJM'), source: 'chat' })
+  const s2 = await call('commit', { planId: p2.planId })
+  const c2 = await counts()
+  const sarah = c2.all.customers.find((c) => c.name === 'Sarah Jones')
+  const gm = c2.all.vehicles.find((x) => x.registration === 'GK53 UJM')
+  step('C2 new customer and vehicle created and linked in one save', p2.changes.length === 2 && sarah && gm && gm.customerId === sarah.id && c2.customers === c1.customers + 1 && c2.vehicles === c1.vehicles + 1 && new Set(c2.all.activity.filter((a) => a.opId === s2.opId).map((a) => a.recordId)).size === 2, { summary: s2.summary })
+  const d1 = await call('preview', { action: fromSaid(said), source: 'chat' })
+  const d2 = await call('preview', { action: fromSaid('Add Tom Brown, phone 07700 900321, reg GK53 UJL'), source: 'chat' })
+  const d3 = await tryCall('preview', { action: fromSaid('Add Tom Brown, phone 07700 900456, reg GK53 UJN'), source: 'chat' })
+  step('C3 duplicates: same plate blocked for its owner and for anyone else; a phone on file for someone else is never linked', Boolean(d1.blocked) && Boolean(d2.blocked) && !d3.ok && d3.error.code === 'ambiguous', {
+    sameOwner: d1.blocked, otherOwner: d2.blocked, phoneClash: d3.ok ? 'planned!' : d3.error.message,
+  })
+  const p4 = await call('preview', { action: fromSaid('Add Amy Green, phone 07700 900777, reg GK53 UJP'), source: 'chat' })
+  await call('cancel', { planId: p4.planId })
+  const late = await tryCall('commit', { planId: p4.planId })
+  const c4 = await counts()
+  step('C4 cancelled combined preview saves nothing', !late.ok && late.error.code === 'expired' && c4.customers === c2.customers && c4.vehicles === c2.vehicles)
+  // The same sentence spoken (Windows SAPI) and transcribed on this machine.
+  if (heard) {
+    const m = hooks.match(heard)
+    r.voice = { heard, parsed: m && m.kind === 'action' ? m.action : null }
+  }
+
   // A malformed workbook is refused and the open one is untouched.
   const bad = await tryCall('importWorkbook', { name: 'bad.xlsx', bytes: new TextEncoder().encode('PK\u0003\u0004 not really') })
   const still = await call('status')
@@ -322,8 +370,17 @@ async function excelChecks(garage, workbookId, log) {
   const plan = await host.call('preview', { action: { type: 'add_customer', customer: { name: 'Locked Out' } } })
   const commit = plan.ok ? await host.call('commit', { planId: plan.result.planId }) : plan
   step('locked by Excel: write refused', !commit.ok && commit.error.code === 'locked', commit.ok ? 'saved!' : commit.error.code)
+  const both = { type: 'add_customer_vehicle', customer: { name: 'Locked Combined', phone: '07700 900888' }, vehicle: { registration: 'GK53 UJR' } }
+  const pb = await host.call('preview', { action: both })
+  const cb = pb.ok ? await host.call('commit', { planId: pb.result.planId }) : pb
+  step('locked by Excel: combined customer-and-vehicle save refused', !cb.ok && cb.error.code === 'locked', cb.ok ? 'saved!' : cb.error.code)
   step('locked by Excel: file unchanged', Buffer.compare(before, fs.readFileSync(file)) === 0)
   await new Promise((ok) => holder.on('exit', ok))
+  const after = await host.call('records')
+  step('locked by Excel: neither the customer nor the vehicle was written', after.ok && !after.result.customers.some((c) => c.name === 'Locked Combined') && !after.result.vehicles.some((x) => x.registration === 'GK53 UJR'))
+  const pb2 = await host.call('preview', { action: both })
+  const cb2 = pb2.ok ? await host.call('commit', { planId: pb2.result.planId }) : pb2
+  step('after Excel closes: combined save succeeds', cb2.ok && cb2.result.changes.length === 2, cb2.ok ? cb2.result.summary : cb2.error)
 
   // After Excel lets go, the same kind of change goes through.
   const p2 = await host.call('preview', { action: { type: 'add_customer', customer: { name: 'After Unlock' } } })
@@ -346,6 +403,13 @@ async function excelChecks(garage, workbookId, log) {
         reg = $v.Range('C2').Text; mileage = $v.Range('H2').Value2
         total = $p.Range('J2').Value2; totalText = $p.Range('J2').Text; date = $p.Range('D2').Text; dateIsNumber = ($p.Range('D2').Value2 -is [double])
         hasFormula = $c.Range('B2').HasFormula
+        gkOwner = ''; gkOwnerName = ''
+      }
+      $hit = $v.Range('C:C').Find('GK53 UJL')
+      if ($hit) {
+        $o.gkOwner = $v.Cells($hit.Row, 2).Text
+        $who = $c.Range('A:A').Find($o.gkOwner)
+        if ($who) { $o.gkOwnerName = $c.Cells($who.Row, 2).Text }
       }
       $wb.Close($false)
       $o | ConvertTo-Json -Compress
@@ -358,6 +422,7 @@ async function excelChecks(garage, workbookId, log) {
     got = null
   }
   step('10 export reopens in Excel', got && got.sheets.join(',') === 'Customers,Vehicles,Purchases,Activity Log', got ?? read)
+  step('combined add reads back in Excel: GK53 UJL owned by James Wilson', got && /^CUS-/.test(got.gkOwner) && got.gkOwnerName === 'James Wilson', got && { owner: got.gkOwner, name: got.gkOwnerName })
   step('10 values intact in Excel', got && got.name === 'James Wilson' && got.phone === '07700 900123' && got.phoneFormat === '@' && got.reg === 'AB18 XYZ' && got.mileage === 87000 && got.total === 70.18 && got.dateIsNumber && got.date === '12/03/2025', got)
 
   // 3. A workbook Excel itself has saved must still be one JARVIS can write:
@@ -460,7 +525,9 @@ async function runSelfTest({ win, out, audioDir, sttDevice, bridgeUrl, garage, e
     )
 
     try {
-      page.garage = await win.webContents.executeJavaScript(`(${garageInPage.toString()})()`, true)
+      // jarvis_t4.wav is the garage sentence (PHRASES[4] in scripts/selftest-win.mjs).
+      const heard = page.localStt && page.localStt.clips ? (page.localStt.clips.find((c) => c.clip === 'jarvis_t4.wav') || {}).text : null
+      page.garage = await win.webContents.executeJavaScript(`(${garageInPage.toString()})(${JSON.stringify(heard || null)})`, true)
     } catch (err) {
       page.garage = { error: String(err && err.message ? err.message : err) }
     }
