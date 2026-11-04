@@ -10,7 +10,9 @@ import { Icon } from './Shell'
 import { VisualStrip } from './Visuals'
 import { WebNotes } from './WebNotes'
 import { useScan } from '../scanStore'
+import { useGarage } from '../garageStore'
 import { Updates } from './Updates'
+import { AiSetup } from './AiSetup'
 
 /**
  * The conversation: JARVIS's card, the prompt chips, the composer and the
@@ -119,6 +121,7 @@ function Tuning() {
         </button>
       </div>
       <Updates />
+      <AiSetup />
     </motion.div>
   )
 }
@@ -157,7 +160,10 @@ export function InputDeck({
   const visuals = useStore((s) => s.visuals)
   const web = useStore((s) => s.web)
   // The scan workspace takes the space above; the deck gives up the chips.
-  const scanOpen = useScan((s) => s.open)
+  // Either workspace over the reactor leaves the deck the same room.
+  const diagnosticsOpen = useScan((s) => s.open)
+  const recordsOpen = useGarage((s) => s.open)
+  const scanOpen = diagnosticsOpen || recordsOpen
 
   const input = useRef<HTMLInputElement>(null)
   const log = useRef<HTMLDivElement>(null)

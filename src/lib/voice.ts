@@ -1,11 +1,11 @@
 import { BRIDGE_HTTP_URL, STT_ENGINE, WAKE_BARE_NAME } from '../config'
-import { getMic, MicReleasedError } from './audio'
+import { getMic, micDevice, MicReleasedError } from './audio'
 import { speakingNow } from './tts'
 import { startVad, type Vad } from './vad'
 import { caps } from './capabilities'
 import { isDesktop } from './desktop'
 import { chooseInputEngine } from './inputEngine'
-import { transcribeLocal, warmLocalStt } from './localStt'
+import { sttState, transcribeLocal, warmLocalStt } from './localStt'
 import { noteVoice } from './timing'
 import {
   wakePattern,
@@ -54,6 +54,19 @@ export type VoiceMode =
   /** Something is playing that must not be transcribed at all. */
   | 'deaf'
 
+/**
+ * What the microphone is doing, for the Voice Input indicator. Separate from
+ * the phase: "listening" says he is waiting for you, this says whether he can
+ * actually hear you — and when he cannot, why.
+ */
+export type MicStatus = {
+  state: 'starting' | 'loading' | 'ready' | 'hearing' | 'transcribing' | 'error'
+  /** Shown beside the state: the model's download progress, or what failed. */
+  detail: string
+  /** The microphone in use, by its Windows name; '' when none could be opened. */
+  device?: string
+}
+
 export type VoiceHandlers = {
   /** Read fresh on every result, so the app never has to re-subscribe. */
   mode: () => VoiceMode
@@ -75,8 +88,11 @@ export type VoiceHandlers = {
   onPartial: (text: string) => void
   /** A complete, endpointed utterance. */
   onUtterance: (text: string) => void
-  /** The recogniser is unusable. Distinct from the user saying nothing. */
+  /** The recogniser is unusable. Distinct from the user saying nothing.
+   *  '' when a problem it reported has cleared by itself. */
   onError: (message: string) => void
+  /** The microphone's state changed (MicStatus). Optional. */
+  onStatus?: (status: MicStatus) => void
 }
 
 export type Voice = {
@@ -90,6 +106,10 @@ export type Voice = {
   cancel: () => void
   /** Text assembled but not yet sent. */
   held: () => string
+  /** Speech being recorded, or recorded and not yet transcribed: words that
+   *  are on their way, whatever the indicator is showing (it says "loading"
+   *  while the speech model loads, with segments queued behind it). */
+  pending: () => boolean
 }
 
 const NO_VOICE: Voice = {
@@ -98,6 +118,7 @@ const NO_VOICE: Voice = {
   finish: () => {},
   cancel: () => {},
   held: () => '',
+  pending: () => false,
 }
 
 // ---------------------------------------------------------------------------
@@ -242,6 +263,18 @@ export const diag = {
   restarts: 0,
   /** Milliseconds the last transcription round-trip took. */
   idleMs: 0,
+  /** Times the microphone went away mid-session and was reopened. */
+  micLost: 0,
+}
+
+/**
+ * One line in the app's log per stage a segment passes, so a command that went
+ * missing can be followed: captured, transcribed, delivered — or where it
+ * stopped. Counts and reasons only: never the words, never the audio.
+ */
+const words = (s: string) => (s.trim() ? s.trim().split(/\s+/).length : 0)
+function vlog(msg: string) {
+  console.info(`[jarvis] voice: ${msg}`)
 }
 
 /** Record why a transcript went nowhere. Silence always has a reason; this is
@@ -261,6 +294,7 @@ if (typeof window !== 'undefined') {
 function assemblerFor(h: VoiceHandlers) {
   return makeAssembler({
     emit: (text) => {
+      vlog(`command delivered (${words(text)} words)`)
       diag.dropped = ''
       diag.accepted++
       noteVoice('endpoint')
@@ -302,11 +336,11 @@ export async function startVoice(h: VoiceHandlers): Promise<Voice> {
     // Voice Mode went off while permission was pending: nothing to report.
     if (err instanceof MicReleasedError) return NO_VOICE
     diag.lastError = 'mic'
-    h.onError(
-      err instanceof DOMException && err.name === 'NotAllowedError'
-        ? 'Microphone access denied — voice input is unavailable.'
-        : 'No microphone available.',
-    )
+    const denied = err instanceof DOMException && err.name === 'NotAllowedError'
+    h.onError(denied ? 'Microphone access denied — voice input is unavailable.' : 'No microphone available.')
+    // The indicator too: with only the message, Voice Input went on reading
+    // "Ready" with no microphone open at all.
+    h.onStatus?.({ state: 'error', detail: denied ? 'microphone access denied' : 'no microphone found', device: '' })
     return NO_VOICE
   }
   const engine = chooseInputEngine({
@@ -388,6 +422,26 @@ async function startSegmentVoice(h: VoiceHandlers, transcriber: Transcriber): Pr
   const assemble = assemblerFor(h)
 
   /**
+   * Failures in a row, said once. A transcriber that cannot load its model
+   * fails every segment, wake words included, and that used to be visible
+   * only in window.__voice: he simply never answered. Now the first failure
+   * is on screen, and the message goes again when a segment succeeds.
+   */
+  let failing = ''
+  /** A notice in the caption that the level meter must not wipe straight away. */
+  let noticeUntil = 0
+  const failed = (why: string) => {
+    if (failing) return
+    failing = why
+    h.onError(`Speech recognition failed (${why}) — what you say is not being understood. Type instead, or check Diagnostics.`)
+  }
+  const recovered = () => {
+    if (!failing) return
+    failing = ''
+    h.onError('')
+  }
+
+  /**
    * Is the user still going? Not only "is the detector hearing speech right
    * now": a segment already queued behind the one being transcribed is more of
    * the same thought, and deciding the turn is over while its words are still
@@ -426,6 +480,7 @@ async function startSegmentVoice(h: VoiceHandlers, transcriber: Transcriber): Pr
    */
   const heardOver = (said: string) => {
     if (!isInterrupt(said, speakingNow())) {
+      vlog(`segment heard while he was speaking: ${words(said)} words, not "Hi Jarvis"`)
       diag.ignored++
       drop(`heard "${said.slice(-40)}" while he was speaking — not "Hi Jarvis"`)
       return
@@ -436,6 +491,7 @@ async function startSegmentVoice(h: VoiceHandlers, transcriber: Transcriber): Pr
     // Stood down, or went deaf, while the words were at the transcriber.
     if (now !== 'guard' && now !== 'command') return
     lastInterrupt = Date.now()
+    vlog('"Hi Jarvis" heard while he was speaking')
     diag.interrupts++
     diag.dropped = ''
     const rest = afterInterrupt(said)
@@ -457,7 +513,10 @@ async function startSegmentVoice(h: VoiceHandlers, transcriber: Transcriber): Pr
    */
   const transcribe = async ({ audio: blob, guarded }: { audio: Blob; guarded: boolean }) => {
     const mode = h.mode()
-    if (mode === 'deaf') return
+    if (mode === 'deaf') {
+      vlog('segment discarded before transcription: not listening')
+      return
+    }
     const mine = epoch
     const t0 = performance.now()
     try {
@@ -467,10 +526,13 @@ async function startSegmentVoice(h: VoiceHandlers, transcriber: Transcriber): Pr
         diag.restarts++
         diag.lastError = result.failed
         drop(`transcription failed (${result.failed})`)
+        vlog(`segment (${mode}): transcription failed`)
+        failed(result.failed)
         if (mode !== 'wake') nothingNew()
         return
       }
       const { text } = result
+      recovered()
       // Cancelled while the request was out (the user typed instead).
       if (mine !== epoch) return
       const said = (text ?? '').trim()
@@ -478,6 +540,12 @@ async function startSegmentVoice(h: VoiceHandlers, transcriber: Transcriber): Pr
 
       if (!said) {
         drop('nothing intelligible in the segment')
+        if (mode === 'command') vlog('segment (command): no words recognised')
+        // Spoken to and heard as nothing: say so, rather than an empty caption.
+        if (mode === 'command' && !assemble.held()) {
+          h.onPartial("Didn't catch that — please say it again.")
+          noticeUntil = Date.now() + 2500
+        }
         if (mode !== 'wake') nothingNew()
         return
       }
@@ -494,6 +562,7 @@ async function startSegmentVoice(h: VoiceHandlers, transcriber: Transcriber): Pr
       // threshold stops most of it at the door; this catches the rest.
       if (isEcho(said, speakingNow())) {
         drop('echo of his own voice')
+        vlog(`segment (${mode}): ${words(said)} words dropped as his own voice`)
         if (mode !== 'wake') nothingNew()
         return
       }
@@ -509,10 +578,12 @@ async function startSegmentVoice(h: VoiceHandlers, transcriber: Transcriber): Pr
           // in nowhere. Into the assembler with them instead, like any other
           // piece of a turn; the app only has to start listening.
           const trailing = afterWake(said, WAKE)
+          vlog(`wake phrase heard${trailing ? `, ${words(trailing)} words after it` : ''}`)
           h.onWake(trailing)
           if (trailing) assemble.feed(trailing, at())
         } else {
           drop(`heard "${said.slice(-40)}" — not his name`)
+          vlog(`waiting for the wake phrase: ${words(said)} words, not the wake phrase`)
         }
         return
       }
@@ -520,11 +591,14 @@ async function startSegmentVoice(h: VoiceHandlers, transcriber: Transcriber): Pr
       // Not a turn yet — a piece of one. The assembler decides when the thought
       // is finished, reading the words and how long the room has been quiet.
       noteVoice('transcript')
+      vlog(`command: ${words(said)} words heard`)
       assemble.feed(said, at())
     } catch (err) {
       diag.restarts++
       diag.lastError = String(err)
+      vlog(`segment (${mode}): the speech service could not be reached`)
       drop('could not reach the speech service')
+      failed('the speech service could not be reached')
       if (mode !== 'wake') nothingNew()
     }
   }
@@ -543,7 +617,35 @@ async function startSegmentVoice(h: VoiceHandlers, transcriber: Transcriber): Pr
     completeFinish()
   }
 
-  vad = await startVad({
+  let stopped = false
+  let reopening: ReturnType<typeof setTimeout> | null = null
+
+  /**
+   * The microphone went away (unplugged, a driver reset after sleep, Windows
+   * moving the default device). The old detector has stopped itself; keep
+   * trying for a new one, quietly, until there is a microphone again.
+   */
+  const reopen = (attempt = 0) => {
+    if (stopped) return
+    reopening = setTimeout(async () => {
+      reopening = null
+      if (stopped) return
+      const next = await startVad(vadHandlers)
+      if (stopped) {
+        next.stop()
+        return
+      }
+      vad = next
+      diag.running = next.live()
+      vlog(next.live() ? 'microphone reopened' : 'microphone still unavailable; retrying')
+      if (next.live()) {
+        diag.lastError = ''
+        h.onError('')
+      } else reopen(attempt + 1)
+    }, Math.min(1000 * 2 ** attempt, 10000))
+  }
+
+  const vadHandlers: Parameters<typeof startVad>[0] = {
     onStart: () => {
       const mode = h.mode()
       diag.mode = mode
@@ -568,13 +670,17 @@ async function startSegmentVoice(h: VoiceHandlers, transcriber: Transcriber): Pr
       // stopped him mid-answer: energy cannot say who is talking. The segment
       // is still transcribed, but only to look for "Hi Jarvis".
     },
-    onEnd: (blob) => {
+    onEnd: (blob, ms) => {
       awaitingCut = false
       const guarded = segGuarded || h.mode() === 'guard'
       const deaf = segDeaf
       segGuarded = false
       segDeaf = false
-      if (deaf) return
+      if (deaf) {
+        vlog('speech discarded: not listening (starting up, or media playing)')
+        return
+      }
+      if (h.mode() !== 'wake') vlog(`segment captured (${guarded ? 'while he spoke' : h.mode()}, ${Math.round(ms)}ms)`)
       // The detector closed the segment after a run of silence; the speech
       // itself ended at its last loud frame, which is what the user felt.
       if (!guarded) noteVoice('speechEnd', performance.now() - (vad?.meter().quietMs ?? 0))
@@ -590,15 +696,57 @@ async function startSegmentVoice(h: VoiceHandlers, transcriber: Transcriber): Pr
       // overwrote a half-built sentence with an ellipsis sixty times a second,
       // so a pause looked like the interface had forgotten what you just said.
       if (assemble.held()) return
+      if (v <= 0.04 && Date.now() < noticeUntil) return
+      noticeUntil = 0
       h.onPartial(v > 0.04 ? '…' : '')
     },
     onError: (message) => {
       diag.lastError = 'capture'
       diag.running = false
-      h.onError(message)
+      // While reconnecting, "no microphone" is expected and already on screen.
+      if (!reopening) h.onError(message)
     },
-  })
+    onLost: () => {
+      vlog('the microphone stopped; reconnecting')
+      diag.micLost++
+      diag.lastError = 'microphone lost'
+      diag.running = false
+      segGuarded = false
+      segDeaf = false
+      h.onError('The microphone stopped — reconnecting…')
+      reopen()
+    },
+  }
+  vad = await startVad(vadHandlers)
   diag.running = vad.live()
+  vlog(vad.live() ? `listening on "${micDevice() || 'the default microphone'}" (${diag.engine})` : 'the microphone could not be opened')
+
+  /** Last status reported, so the indicator only re-renders on a change. */
+  let shown = ''
+  const report = () => {
+    if (!h.onStatus) return
+    const local = diag.engine === 'local'
+    const st: MicStatus =
+      !vad?.live()
+        ? { state: 'error', detail: reopening ? 'microphone lost — reconnecting' : 'microphone unavailable' }
+        : local && sttState.status === 'failed'
+          ? { state: 'error', detail: 'speech model failed to load' }
+          : failing
+            ? { state: 'error', detail: 'speech recognition failing' }
+            : local && sttState.status === 'loading'
+              ? { state: 'loading', detail: `speech model ${Math.round(sttState.progress * 100)}%` }
+              : vad.meter().speaking && h.mode() !== 'guard' && h.mode() !== 'deaf'
+                ? { state: 'hearing', detail: '' }
+                : draining || pendingAudio.length
+                  ? { state: 'transcribing', detail: '' }
+                  : { state: 'ready', detail: '' }
+    st.device = micDevice()
+    const key = `${st.state}|${st.detail}|${st.device}`
+    if (key === shown) return
+    shown = key
+    h.onStatus(st)
+  }
+  report()
 
   // Raise the trigger bar exactly while he speaks. The mode is polled rather
   // than pushed because nothing in the app pushes phase changes here, and a
@@ -613,10 +761,13 @@ async function startSegmentVoice(h: VoiceHandlers, transcriber: Transcriber): Pr
     // over, and letting the hold expire later would open the next one with a
     // fragment of the last.
     if ((mode === 'wake' || mode === 'deaf') && assemble.held()) assemble.cancel()
+    report()
   }, 200)
 
   return {
     stop: () => {
+      stopped = true
+      if (reopening) clearTimeout(reopening)
       clearInterval(guardPoll)
       assemble.cancel()
       vad?.stop()
@@ -635,6 +786,7 @@ async function startSegmentVoice(h: VoiceHandlers, transcriber: Transcriber): Pr
       assemble.cancel()
     },
     held: () => assemble.held(),
+    pending: () => Boolean(vad?.meter().speaking) || draining || pendingAudio.length > 0,
   }
 }
 
@@ -1061,5 +1213,7 @@ function startBrowserVoice(h: VoiceHandlers): Voice {
       if (pending) restart()
     },
     held: () => assemble.held(),
+    // The browser engine has no queue of its own: words arrive as results.
+    pending: () => false,
   }
 }

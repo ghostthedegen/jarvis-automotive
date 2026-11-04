@@ -659,163 +659,208 @@ kbd {
 
 /* ------------------------------------------------------------------- boot */
 
+/* The loading screen (ui/Boot.tsx), after design/JARVIS holographic core
+   loading screen.png. Every moving layer animates transform or opacity only. */
+
 .boot {
   position: fixed;
   inset: 0;
   z-index: 6;
-  background: var(--bg);
-  color: var(--accent);
   overflow: hidden;
+  --boot-cyan: #4fe0ff;
+  --boot-c: 79, 224, 255;
+  background:
+    radial-gradient(ellipse 60% 70% at 50% 44%, #0a2236 0%, #061626 38%, #030c18 70%, #01060c 100%);
+  color: #eef6fb;
 }
 
-/* -- beat 1: the status bar -------------------------------------------- */
+/* -- frame: corner brackets and the two side markers -------------------- */
 
-.boot-bar {
+.boot-corner {
   position: absolute;
-  top: 12%;
-  left: 0;
-  right: 0;
-  padding: 0 min(9vw, 140px);
-  transition: opacity 0.6s ease, filter 0.6s ease;
+  width: clamp(26px, 2.6vw, 44px);
+  height: clamp(18px, 2.8vh, 28px);
+  border: 0 solid rgba(var(--boot-c), 0.45);
 }
-.boot-bar-dim { opacity: 0.28; filter: blur(0.6px); }
+.boot-corner-tl { top: 5.6vh; left: 3.1vw; border-top-width: 1px; border-left-width: 1px; }
+.boot-corner-tr { top: 5.6vh; right: 3.1vw; border-top-width: 1px; border-right-width: 1px; }
+.boot-corner-bl { bottom: 8vh; left: 3.1vw; border-bottom-width: 1px; border-left-width: 1px; }
+.boot-corner-br { bottom: 8vh; right: 3.1vw; border-bottom-width: 1px; border-right-width: 1px; }
 
-.boot-bar-frame {
-  position: relative;
-  border-top: 1.5px solid var(--accent);
-  border-bottom: 1.5px solid var(--accent);
-  padding: 14px 26px 12px;
-  clip-path: polygon(3% 0, 97% 0, 100% 42%, 97% 100%, 3% 100%, 0 42%);
-  box-shadow:
-    inset 0 0 40px color-mix(in srgb, var(--accent) 12%, transparent),
-    0 0 30px color-mix(in srgb, var(--accent) 18%, transparent);
+.boot-marker {
+  position: absolute;
+  top: 44.2vh;
+  width: 5.2vw;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(var(--boot-c), 0.35), transparent);
 }
+.boot-marker::after {
+  content: '';
+  position: absolute;
+  top: -2px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--boot-cyan);
+  box-shadow: 0 0 8px var(--boot-cyan);
+}
+.boot-marker-l { left: 2.4vw; }
+.boot-marker-l::after { left: 32%; }
+.boot-marker-r { right: 2.4vw; }
+.boot-marker-r::after { right: 32%; }
 
-.boot-bar-title {
-  display: inline-flex;
-  align-items: center;
-  font-family: 'JetBrains Mono', monospace;
-  font-size: clamp(18px, 3.4vw, 40px);
-  font-weight: 300;
-  letter-spacing: 0.14em;
-  color: #eafcff;
-  text-shadow: 0 0 26px color-mix(in srgb, var(--accent) 60%, transparent);
-}
-.boot-dots { opacity: 0.6; margin: 0 0.2em; }
-.boot-cursor {
-  display: inline-block;
-  width: 0.6em;
-  height: 1.05em;
-  margin-left: 0.15em;
-  background: var(--accent);
-  animation: bootBlink 0.7s steps(1) infinite;
-}
-@keyframes bootBlink { 50% { opacity: 0 } }
+/* -- the core ------------------------------------------------------------ */
 
-.boot-seg { display: flex; gap: 3px; margin-top: 12px; }
-.boot-seg-cell {
-  flex: 1;
-  height: 12px;
-  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
-  transition: background 0.12s ease, box-shadow 0.12s ease;
+.boot-core {
+  position: absolute;
+  left: 50%;
+  top: 43.6%;
+  width: min(64vh, 40vw);
+  aspect-ratio: 1;
+  transform: translate(-50%, -50%);
 }
-.boot-seg-cell[data-on='1'] {
-  background: var(--accent);
-  box-shadow: 0 0 10px var(--accent);
-}
-
-.boot-log {
-  margin-top: 14px;
-  font-family: 'JetBrains Mono', monospace;
-  font-size: 10px;
-  line-height: 1.9;
-  letter-spacing: 0.06em;
-  opacity: 0.6;
-}
-.boot-log-line { animation: bootLogIn 0.25s ease both; }
-.boot-log-line::before { content: '\203a  '; opacity: 0.5; }
-@keyframes bootLogIn { from { opacity: 0; transform: translateX(-8px) } }
-
-/* -- beats 2-4: the centre stage --------------------------------------- */
-
-.boot-stage {
+.boot-layer,
+.boot-glow,
+.boot-scan {
   position: absolute;
   inset: 0;
-  display: grid;
-  place-items: center;
-}
-.boot-rings,
-.boot-suit,
-.boot-reactor {
-  width: min(58vmin, 520px);
-  height: min(58vmin, 520px);
+  width: 100%;
+  height: 100%;
   overflow: visible;
+  will-change: transform;
 }
 
-.boot-ring {
-  fill: none;
-  stroke: var(--accent);
-  opacity: 0.8;
-  transform-box: fill-box;
-  transform-origin: center;
-  filter: drop-shadow(0 0 4px color-mix(in srgb, var(--accent) 50%, transparent));
-}
-.boot-name {
-  fill: #eafcff;
-  font-family: 'JetBrains Mono', monospace;
-  font-size: 20px;
-  text-anchor: middle;
-  dominant-baseline: middle;
-}
+.boot-line { fill: none; stroke: var(--boot-cyan); stroke-width: 1; }
+.boot-faint { opacity: 0.18; }
+.boot-mid { opacity: 0.42; }
+.boot-dot { fill: #c8f6ff; filter: drop-shadow(0 0 4px var(--boot-cyan)); }
 
-.boot-wire {
-  fill: none;
-  stroke: var(--accent);
-  stroke-width: 1.4;
-  opacity: 0.9;
-  filter: drop-shadow(0 0 3px color-mix(in srgb, var(--accent) 55%, transparent));
-}
-.boot-wire-dim { opacity: 0.4; stroke-width: 1; }
-.boot-suit-fig { filter: drop-shadow(0 0 8px color-mix(in srgb, var(--accent) 40%, transparent)); }
-.boot-tag {
-  fill: var(--accent);
-  opacity: 0.55;
-  font-family: 'JetBrains Mono', monospace;
-  font-size: 9px;
-  letter-spacing: 0.14em;
-  text-anchor: middle;
-}
+.boot-tick line { stroke: var(--boot-cyan); stroke-width: 1.1; opacity: 0.55; }
 
-.boot-r-seg {
-  stroke: color-mix(in srgb, var(--accent) 30%, transparent);
-  stroke-width: 8;
-}
-.boot-r-on { stroke: #dffbff; filter: drop-shadow(0 0 8px var(--accent)); }
-.boot-r-ring {
+.boot-seg path {
   fill: none;
-  stroke: var(--accent);
-  stroke-width: 2;
-  opacity: calc(0.3 + var(--glow) * 0.6);
-}
-.boot-r-ring-in { stroke-width: 1.5; opacity: calc(0.2 + var(--glow) * 0.5); }
-.boot-r-tri {
-  fill: color-mix(in srgb, var(--accent) calc(var(--glow) * 45%), transparent);
-  stroke: #eafcff;
-  stroke-width: 3;
-  stroke-linejoin: round;
-  filter: drop-shadow(0 0 calc(var(--glow) * 26px) var(--accent));
-}
-.boot-r-tri-in {
-  fill: color-mix(in srgb, #eafcff calc(var(--glow) * 60%), transparent);
-  stroke: none;
-}
-.boot-r-v {
-  fill: none;
-  stroke: #05161a;
-  stroke-width: 3.5;
-  stroke-linejoin: round;
+  stroke: #7eeaff;
+  stroke-width: 4.5;
   stroke-linecap: round;
-  opacity: var(--glow);
+  filter: drop-shadow(0 0 6px var(--boot-cyan));
+}
+.boot-seg .boot-seg-dim { stroke-width: 3; opacity: 0.55; }
+.boot-seg .boot-seg-thin { stroke-width: 2.2; opacity: 0.85; }
+
+/* Pulse: one gentle breath every 2.5s, never fully off, never a flash. */
+.boot-glow {
+  border-radius: 50%;
+  background: radial-gradient(circle closest-side, rgba(150, 236, 255, 0.62) 0%, rgba(var(--boot-c), 0.34) 12%, rgba(var(--boot-c), 0.12) 30%, rgba(var(--boot-c), 0.03) 50%, transparent 66%);
+  animation: bootPulse 2.5s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+.boot-segments { animation: bootSpin 6s linear infinite; }
+.boot-orbit { animation: bootSpin 20s linear infinite; }
+.boot-ticks { animation: bootSpin 30s linear infinite reverse; }
+
+/* Scan: a soft wedge of light confined to the ring band, round every 4s. */
+.boot-scan {
+  border-radius: 50%;
+  background: conic-gradient(from 0deg, transparent 0deg 280deg, rgba(var(--boot-c), 0.07) 330deg, rgba(var(--boot-c), 0.16) 354deg, rgba(200, 246, 255, 0.2) 359deg, transparent 360deg);
+  /* closest-side: 100% is the layer's radius (300 units), so this is the
+     band between the inner circle and the bright ring. */
+  -webkit-mask: radial-gradient(circle closest-side, transparent 0 40%, #000 46% 62%, transparent 69%);
+  mask: radial-gradient(circle closest-side, transparent 0 40%, #000 46% 62%, transparent 69%);
+  animation: bootSpin 4s linear infinite;
+}
+
+@keyframes bootSpin { to { transform: rotate(360deg) } }
+@keyframes bootPulse {
+  0%, 100% { opacity: 0.72; transform: scale(0.97) }
+  50% { opacity: 1; transform: scale(1.03) }
+}
+
+/* -- the name: still, and always on top of the core ---------------------- */
+
+.boot-title {
+  position: absolute;
+  left: 50%;
+  top: 43.6%;
+  margin: 0;
+  /* Widened like the design's extended face; still never moves. */
+  transform: translate(-50%, -50%) scaleX(1.22);
+  /* The trailing letter-space is balanced so the word sits on the centre. */
+  padding-left: 0.56em;
+  font-family: 'Chakra Petch', 'Segoe UI', system-ui, sans-serif;
+  font-weight: 400;
+  font-size: min(7.2vh, 4.5vw);
+  line-height: 1;
+  letter-spacing: 0.56em;
+  color: #ffffff;
+  text-shadow: 0 0 18px rgba(var(--boot-c), 0.45), 0 0 2px rgba(255, 255, 255, 0.6);
+  white-space: nowrap;
+  user-select: none;
+}
+
+/* -- the bar -------------------------------------------------------------- */
+
+.boot-progress {
+  position: absolute;
+  left: 50%;
+  top: 79.5%;
+  width: 37.8vw;
+  height: clamp(8px, 1.3vh, 14px);
+  transform: translate(-50%, -50%);
+  border: 1px solid rgba(214, 238, 250, 0.55);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.boot-fill {
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #5ce6ff, #7af0ff);
+  box-shadow: 0 0 12px rgba(var(--boot-c), 0.7);
+  transform-origin: left center;
+  transition: transform 0.6s cubic-bezier(0.25, 0.8, 0.3, 1);
+}
+/* Before the first real step is known: a segment gliding across, no number. */
+.boot-fill-indeterminate {
+  inset: 0 auto 0 0;
+  width: 32%;
+  transition: none;
+  animation: bootSweep 1.6s ease-in-out infinite;
+}
+@keyframes bootSweep {
+  from { transform: translateX(-105%) }
+  to { transform: translateX(320%) }
+}
+
+.boot-label {
+  position: absolute;
+  left: 50%;
+  top: 84.2%;
+  transform: translate(-50%, -50%);
+  padding-left: 0.16em;
+  font-family: 'Chakra Petch', 'Segoe UI', system-ui, sans-serif;
+  font-size: clamp(13px, 2.1vh, 22px);
+  letter-spacing: 0.16em;
+  color: #e3eef5;
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .boot-glow,
+  .boot-segments,
+  .boot-orbit,
+  .boot-ticks,
+  .boot-scan {
+    animation: none;
+  }
+  .boot-glow { opacity: 0.85; }
+  .boot-scan { display: none; }
+  .boot-fill { transition: none; }
+  /* The indeterminate bar still has to say "busy": a slow, steady glow. */
+  .boot-fill-indeterminate {
+    width: 100%;
+    animation: bootBusy 2.4s ease-in-out infinite;
+  }
+  @keyframes bootBusy { 50% { opacity: 0.45 } }
 }
 
 /* ---------------------------------------------------------------------------
@@ -1827,6 +1872,87 @@ kbd {
 }
 .ax-icon-btn:disabled { opacity: 0.3; cursor: default; }
 
+/* Exit JARVIS: the same glass button, set apart by a hairline and a label on
+   hover or keyboard focus (the full explanation is read out via aria). */
+.ax-exit { position: relative; border-color: var(--ax-line); }
+.ax-exit::after {
+  content: attr(data-tip);
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  padding: 5px 10px;
+  border: 1px solid var(--ax-line-hot);
+  border-radius: 8px;
+  background: rgba(4, 12, 24, 0.92);
+  color: var(--ax-text);
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(-3px);
+  transition: opacity 140ms, transform 140ms;
+  z-index: 60;
+}
+.ax-exit:hover::after,
+.ax-exit:focus-visible::after { opacity: 1; transform: none; }
+
+.ax-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.ax-confirm-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 110;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: rgba(1, 5, 12, 0.72);
+  backdrop-filter: blur(6px);
+}
+.ax-confirm {
+  width: min(440px, 100%);
+  padding: 18px 20px;
+  border: 1px solid var(--ax-line-hot);
+  border-radius: 12px;
+  background: var(--ax-glass);
+  backdrop-filter: blur(12px) saturate(1.2);
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.45), 0 0 26px color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--ax-text);
+  font-size: 14px;
+}
+.ax-confirm p { margin: 10px 0 6px; }
+.ax-confirm ul { margin: 0 0 6px; padding-left: 20px; color: var(--ax-warn); }
+.ax-confirm-note { color: var(--ax-dim); font-size: 12.5px; }
+.ax-confirm-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 16px; }
+/* Rendered on <body> (above the vignette and HUD), so outside .ax: its own
+   accent, the shell's resting blue rather than whatever the phase is. */
+.ax-confirm-backdrop { --accent: #2b9fff; }
+.ax-confirm-btn {
+  padding: 8px 16px;
+  border: 1px solid var(--ax-line-hot);
+  border-radius: 8px;
+  background: rgba(8, 22, 40, 0.75);
+  color: var(--ax-text);
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 140ms, border-color 140ms, box-shadow 140ms;
+}
+.ax-confirm-btn:hover { background: rgba(28, 60, 100, 0.85); border-color: #9fd6ff; }
+.ax-confirm-btn:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+.ax-confirm-btn.ax-primary { background: #2b9fff; border-color: #2b9fff; color: #01101f; box-shadow: 0 0 16px rgba(43, 159, 255, 0.35); }
+.ax-confirm-btn.ax-primary:hover { background: #5cb6ff; border-color: #5cb6ff; }
+.ax-confirm-btn.ax-danger { background: rgba(255, 107, 107, 0.14); border-color: #ff6b6b; color: #ffb3b3; }
+.ax-confirm-btn.ax-danger:hover { background: #ff6b6b; color: #1a0303; }
+
 /* Status lights. A ring with a lit core, coloured by level. */
 .ax-sys-dot {
   flex: none;
@@ -2078,6 +2204,19 @@ kbd {
 .ax-sys-label { font-size: 14px; color: #e6f2ff; }
 .ax-sys-state { font-size: 13px; color: var(--ax-dim); }
 .ax-sys-row.ax-warn .ax-sys-state { color: var(--ax-warn); }
+.ax-mic-retry {
+  margin: 4px 0 8px 32px;
+  padding: 6px 12px;
+  font: inherit;
+  font-size: 13px;
+  color: #e6f2ff;
+  background: rgba(255, 176, 64, 0.12);
+  border: 1px solid var(--ax-warn);
+  border-radius: 6px;
+  cursor: pointer;
+}
+.ax-mic-retry:hover { background: rgba(255, 176, 64, 0.22); }
+.ax-mic-retry:focus-visible { outline: 2px solid var(--ax-warn); outline-offset: 2px; }
 
 /* -- reactor labels ------------------------------------------------------- */
 
@@ -3198,3 +3337,105 @@ button.ax-vis-card:focus-visible {
 .ld-settings { margin-top: 8px; font-size: 12px; align-items: center; }
 .ld-settings label { display: inline-flex; align-items: center; gap: 4px; color: var(--ax-dim); }
 .ld-num { width: 64px; flex: none !important; }
+
+/* ---------------------------------------------------------------------------
+   Garage Records (src/ui/GarageRecords.tsx). Sits in the diagnostics
+   workspace's place and reuses its .sw-* parts; only what is new is here.
+   --------------------------------------------------------------------------- */
+
+.gr-p { margin: 0 0 6px; }
+.gr-p:last-child { margin-bottom: 0; }
+.gr-ok {
+  display: flex;
+  gap: 12px;
+  align-items: baseline;
+  justify-content: space-between;
+  margin: 8px 16px 0;
+  padding: 8px 12px;
+  border: 1px solid rgba(110, 231, 160, 0.45);
+  border-radius: 8px;
+  background: rgba(110, 231, 160, 0.07);
+  color: #c9f7dc;
+  font-size: 12px;
+}
+.gr-inline { margin: 8px 0; }
+.gr-filter { margin-left: auto; align-self: center; max-width: 200px; padding: 4px 8px; font-size: 12px; }
+.gr-row { cursor: pointer; }
+.gr-row:hover td { background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.gr-on td { background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.gr-items { max-width: 320px; overflow-wrap: anywhere; }
+
+.gr-preview {
+  margin-bottom: 14px;
+  padding: 12px;
+  border: 1px solid var(--accent);
+  border-radius: 10px;
+  background: rgba(8, 22, 40, 0.75);
+  box-shadow: 0 0 22px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+.gr-preview.gr-blocked { border-color: rgba(255, 107, 107, 0.6); box-shadow: none; }
+.gr-preview-head { display: flex; flex-direction: column; gap: 2px; margin-bottom: 10px; }
+.gr-preview-head strong { color: #fff; letter-spacing: 0.04em; }
+.gr-change { margin-bottom: 10px; }
+.gr-change-head { display: flex; gap: 8px; align-items: baseline; margin-bottom: 4px; color: #fff; }
+.gr-change-head .sw-tag { margin-left: 0; }
+.gr-diff th { width: 30%; text-transform: none; letter-spacing: 0; font-size: 12px; border-bottom: 1px solid rgba(84, 168, 255, 0.08); }
+.gr-before { color: var(--ax-dim); text-decoration: line-through; text-decoration-color: rgba(255, 107, 107, 0.5); }
+.gr-after { color: #fff; }
+.gr-ack { display: flex; gap: 8px; align-items: flex-start; margin: 8px 0 10px; font-size: 12px; color: #ffd9a0; }
+.gr-pick { width: 100%; justify-content: flex-start; white-space: normal; text-align: left; }
+
+.gr-detail .sw-kv { margin-bottom: 14px; }
+.gr-op { display: flex; gap: 10px; align-items: center; justify-content: space-between; flex-wrap: wrap; padding: 6px 8px; border-bottom: 1px solid rgba(84, 168, 255, 0.08); }
+
+.gr-fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px 14px; }
+.gr-field { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--ax-dim); text-transform: uppercase; letter-spacing: 0.05em; }
+.gr-field .sw-in { text-transform: none; letter-spacing: 0; }
+.gr-in-uncertain { border-color: var(--ax-warn) !important; }
+.gr-in-missing { border-style: dashed !important; }
+.gr-wide { width: 100%; min-width: 180px; }
+.gr-narrow { width: 80px; }
+.gr-badge {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  vertical-align: middle;
+}
+.gr-confirmed { border: 1px solid rgba(110, 231, 160, 0.6); color: #8ff0b8; }
+.gr-uncertain { border: 1px solid var(--ax-warn); color: var(--ax-warn); background: rgba(255, 181, 71, 0.12); }
+.gr-missing { border: 1px dashed var(--ax-line-hot); color: var(--ax-faint); }
+.gr-edited { border: 1px solid var(--ax-line-hot); color: #cfe5ff; }
+.gr-text {
+  max-height: 220px;
+  overflow: auto;
+  margin: 8px 0 0;
+  padding: 10px;
+  border: 1px solid var(--ax-line);
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.3);
+  color: var(--ax-dim);
+  font: 11px/1.45 'JetBrains Mono', ui-monospace, monospace;
+  white-space: pre-wrap;
+}
+
+/* Settings → Claude AI (AiSetup.tsx), alongside Updates. */
+.ax-ai .ax-update-head small + small { margin-top: 2px; }
+.ax-ai-key { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.ax-ai-key input {
+  flex: 1 1 200px;
+  min-width: 0;
+  padding: 7px 10px;
+  border: 1px solid var(--ax-line);
+  border-radius: 8px;
+  background: rgba(4, 12, 24, 0.6);
+  color: var(--ax-text);
+  font: inherit;
+  font-size: 13px;
+}
+.ax-ai-key input:focus-visible { outline: none; border-color: var(--ax-line-hot); }
+.ax-ai-ok { color: var(--ax-ok); }
+.ax-ai-bad { color: var(--ax-warn); }

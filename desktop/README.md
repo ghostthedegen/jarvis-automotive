@@ -12,13 +12,13 @@ There are **two builds**, and they are not the same product:
 | Interface (reactor, panels, PDF/CSV import, history, voice UI) | yes, bundled | yes, bundled |
 | Voice input (on-device speech recognition) | yes | yes |
 | Voice output (Windows voices, e.g. Microsoft George) | yes | yes |
-| The brain (bridge + Claude) | **started for you in WSL**, on your Claude Code login | **not included** — looks for a bridge at 127.0.0.1:8787 and says "offline" if there is none |
-| Needs WSL / Node / Claude Code on the PC | yes | no to run the window; yes for answers, until the production backend exists |
+| The brain (bridge + Claude) | **started for you in WSL**, on your Claude Code login | **inside the app** — the bridge, bundled, runs as JARVIS.exe's own utility process and answers with the **Claude API** through the JARVIS AI service (see below) |
+| Needs WSL / Node / Claude Code on the PC | yes | **no** — but answers need an AI service address and this PC's credential; without them every question gets "AI is not set up" and everything else works |
 | Code signed | no | no |
 
-The installer is a real, installable Windows build of everything *except* the
-brain. Making it independent of WSL and Claude Code is the production backend
-work described at the end.
+The installer runs on its own. What it cannot do by itself is answer
+questions: that needs the hosted JARVIS AI service, which does not exist yet
+(see "The production backend" at the end).
 
 ## Commands (run in WSL, from the repo)
 
@@ -29,6 +29,8 @@ npm run desktop:install-dev   # copy it to %LOCALAPPDATA%\Programs\JARVIS-Dev,
                               # (refuses a build that is not JARVIS, has an update
                               # channel, or is older than the checked-out source)
 npm run desktop:selftest      # launch it on Windows, run the checks, print a report
+npm run desktop:standalone-test # packaged app on Windows without WSL: fresh PC,
+                              # AI service reachable (a local stand-in), AI down
 npm run desktop:installer     # pack + build release/JARVIS-Automotive-Setup-<v>.exe
 npm run desktop:dev           # Linux Electron under WSLg, for quick shell work
 npm run desktop:icon          # re-render desktop/build/icon.* from icon.svg
@@ -186,39 +188,225 @@ every segment heard on standby is billed — a busy workshop could send hours a
 day. Keep wake-word detection local and send only post-wake speech to the
 cloud if you switch to one.
 
+## Window, Exit and the Claude AI status
+
+- **Full screen.** JARVIS opens full screen however it is started: the desktop
+  shortcut, the tray, or "Hey Jarvis". Coming back from the tray is full screen
+  again. **F11** switches between full screen and a window. It is not kiosk
+  mode: Alt+Tab, the Windows key and the taskbar still work.
+- **Exit JARVIS** (the power button at the top right, once powered up) quits
+  completely: the window, the AI backend and the Always Ready listener all
+  stop, and the microphone is released, so "Hey Jarvis" cannot reopen it until
+  JARVIS is started again. If anything is unsaved, it asks first and names it.
+  - **Close the window (✕) instead** to keep JARVIS in the tray, still
+    listening for "Hey Jarvis" when Always Ready is on.
+  - The tray menu's **Quit Completely** does the same as Exit.
+- **The "Claude AI" status** reports two separate things: whether the AI
+  backend is connected, and whether Claude can answer through it (the
+  backend's `/health` `ai`). It reads:
+  - **Online**: the backend is connected and Claude is set up.
+  - **Not configured**: the backend is connected but there is no API key.
+  - **Backend offline**: the backend is not reachable.
+  - **Connecting**: the backend is still starting.
+- **Settings → Claude AI** (desktop app only):
+  - shows the backend state, the Claude provider and whether a key is stored;
+  - takes an Anthropic API key, encrypted with Windows DPAPI for this user,
+    never shown again and never logged;
+  - **Test Connection** lists the models the key may use (`GET /v1/models`).
+    That checks the key, the network and the service without asking Claude
+    anything, so it is not billed.
+
+  The development build (`JARVIS (Dev)`) answers with this PC's Claude Code
+  login and needs no key. A stored key is what the standalone installer uses.
+
+Why it said "Claude AI: Offline": the page dialled the backend once when it
+powered up. A power-up by voice is instant, while the WSL backend takes 2–3 s
+to start, so the first dial was refused and nothing retried. Claude was
+answering throughout. The page now keeps dialling for up to 30 s while the app
+starts the backend, and updates the status the moment it connects.
+
+## Always Ready ("Hey Jarvis" with the window closed)
+
+Optional, **off until turned on** (tray icon → Settings…, or the settings
+window it opens). With it on:
+
+- Closing the window leaves JARVIS in the notification area. The window, the
+  interface and the AI backend are closed and their memory is given back; only
+  a small listener keeps running.
+- Saying **"Hey Jarvis"** or **"Hi Jarvis"** opens JARVIS, which plays its
+  ignition sequence and answers "Yes, sir?". If the window is already open, the
+  window is brought forward and its own voice interface starts listening. A
+  second window is never opened. **"Jarvis" on its own never wakes it.**
+- The tray menu shows the listening status and has **Open JARVIS**,
+  **Stop/Start Listening**, **Settings…** and **Quit Completely**. Quit Completely
+  ends the listener and backend and releases the microphone.
+- **Start with Windows** is a separate setting, also off by default. It adds a
+  per-user sign-in entry (`HKCU\…\Run`, no administrator rights) that starts
+  `JARVIS.exe --background`: tray only, with no window and no backend until a
+  wake.
+
+### How it works
+
+| Piece | What it does |
+|---|---|
+| `desktop/wake/JarvisWake.cs` → `resources/wake/JarvisWake.exe` | The listener: a 25 KB .NET Framework 4.8 program compiled at pack time with the `csc.exe` that ships with Windows. It uses **Windows' own on-device speech recogniser** (`Windows.Media.SpeechRecognition`, the OneCore engine) with a fixed list of phrases: the two wake phrases plus decoys such as "Jarvis", "Okay Jarvis", "Hey Travis" and "Hey Charlie". It falls back to the older SAPI desktop recogniser. It prints one JSON line per event and nothing else. |
+| `desktop/lib/wake.cjs` | `createWakeListener`: runs exactly one listener and parses its lines. It acts only on "hey jarvis" or "hi jarvis", with a 4-second cooldown. It restarts a crashed listener with backoff and gives up after 6 crashes in 10 minutes. It pauses while the PC is locked or asleep, and the listener releases the microphone during a pause. |
+| `desktop/main.cjs` | Tray, close-to-tray, single instance, `openWindow` (never a second window), sign-in start, and Quit Completely. |
+| `desktop/always-ready.*` | The small settings window: status, the two switches, the privacy note, and a button for Windows' microphone settings. |
+| `src/App.tsx` (`jarvis:wake`) | The page's side: from the ignition screen it powers up and then answers; from standby it answers at once. |
+
+A wake is accepted only when all of these hold:
+- the recogniser matched a wake phrase rather than a decoy;
+- its confidence clears the threshold (OneCore 0.05 raw; SAPI 0.70, with each word at least 0.40);
+- the phrase took no longer than 1.5 s (a sentence forced onto the phrase takes longer);
+- the last wake was over 4 s ago.
+
+**Windows behaviour the listener works around (measured here):** when another
+program opens the microphone for voice or calls (JARVIS's own window does, and
+Teams or Zoom would), Windows silently stops the audio stream of a recogniser
+that was already listening and never restarts it. The listener watches its
+capture stream in Windows' audio sessions. That stream runs in Windows'
+`SpeechRuntime.exe` for OneCore, or in `JarvisWake.exe` for SAPI. When the
+stream stops, the listener rebuilds itself, usually within 3–6 s.
+
+### Privacy and security
+
+- Audio is analysed in memory by Windows and dropped. Nothing is recorded,
+  written or uploaded, and no audio goes to Claude because Always Ready is on.
+  Only the wake phrases themselves are ever reported: other speech is not
+  logged, not even as text.
+- The recogniser is the on-device one. This PC has never accepted Windows'
+  *online* speech recognition, and wake detection still works, so nothing is
+  sent to Microsoft either.
+- The listener respects **Settings → Privacy → Microphone**. If desktop apps
+  are refused the microphone, it stops, says so in the tray and settings, and
+  starts again by itself when access is allowed.
+- Both processes run as the signed-in user (`asInvoker`, no elevation). Neither
+  opens a network port. The listener's only channel is its stdin/stdout pipe
+  to JARVIS, and it exits when that closes, so it can never outlive JARVIS.
+
+### Measured on this PC (Windows 11, Realtek microphone array)
+
+All voices are Windows text-to-speech voices, played through the laptop's own
+speakers into its own microphone. That is a floor, not a verdict: a real
+person in a real workshop will differ. Re-measure with the scripts below.
+
+| Test | Result |
+|---|---|
+| Live microphone, 149 clips, OneCore as shipped (`wake-live-win.mjs` method) | **37/45** wake phrases (82%); **0/15** "Jarvis" alone; **1/39** sound-alikes ("Hi Charlie…" heard as "Hi Jarvis"); **0/50** ordinary sentences |
+| Same clips, SAPI as shipped (the fallback) | 17/45 wake phrases (38%); 1/15, 0/39, 0/50 false |
+| SAPI, file-based corpus of 522 clips (`wake-accuracy-win.mjs`) | clean audio: 115/135, 0 false out of 387; workshop noise at 10 dB SNR: 75/135, 7 false out of 387 |
+| Packaged app end to end (`always-ready-test-win.mjs`, 29 Oct 2026) | **60/60 checks**: off by default; wake from the tray, with the window open and after a sign-in start; one window, one JARVIS, one listener; no wake from "Jarvis" alone or 20 workshop sentences; Stop/Start Listening; privacy switch refused and restored; listener killed and restarted; Quit Completely releases the microphone and port 8787; JARVIS killed leaves no orphan. Inside the app, wakes needed 1–3 attempts (two runs: at least 7 of 14 clips heard; a second clip inside the cooldown is ignored by design) |
+| Idle in the tray, 60 s | JARVIS + listener: **0.06–0.07% of the 12-thread machine** (under 1% of one core), 390–430 MB working set. The listener: 0.5% of one core, 42–44 MB. Windows' `SpeechRuntime.exe`, which does the recognising: a further 0.7% of one core, 51 MB. |
+| Window open (interface starting) | about 20% of the machine, ~830 MB (unchanged from before; the listener adds 2% of one core) |
+
+### Commands
+
+```bash
+npm run desktop:always-ready-test   # packaged app, end to end (plays audio, ~15 min;
+                                    # temporarily flips the microphone privacy switch
+                                    # and the sign-in entry, restoring both)
+npm run desktop:wake-accuracy       # file-based accuracy corpus (SAPI)
+node desktop/scripts/wake-live-win.mjs   # through the real speakers and microphone
+```
+
+### Licensing and alternatives (checked October 2026)
+
+| Engine | Cost | Licence | Why not (or why) |
+|---|---|---|---|
+| **Windows on-device recogniser (OneCore) + SAPI** (shipped) | free | part of Windows; no extra licence, no key | offline, nothing to download, 25 KB to ship |
+| openWakeWord | free | code Apache-2.0, but the pretrained **`hey_jarvis` model is CC BY-NC-SA 4.0 (non-commercial)** | not usable in a commercial product without training our own model |
+| sherpa-onnx keyword spotting | free | code Apache-2.0; the GigaSpeech-trained model's licence is unclear | needs a licence check and ~20 MB of native runtime and model |
+| Picovoice Porcupine | free tier reportedly ended 30 June 2026; paid via sales | proprietary, needs an AccessKey | needs paid credentials, which this feature must not require without approval |
+
+### Limits
+
+- **Accuracy against noise is the weak point.** On this microphone about 4 in 5
+  clean wake phrases are caught, so people will sometimes need to say it again.
+  In loud workshop noise it will miss more often. A trained wake-word model
+  would do better, but every option is either non-commercial or paid (see the
+  table above).
+- Measured with synthetic voices through the laptop's speakers, not with real
+  people or accents.
+- It needs an English (en-GB or en-US) speech recogniser in Windows. Without
+  one, the tray says "unavailable".
+- Lock and sleep pausing is covered by unit tests and wired to Electron's
+  `powerMonitor`, but has not been exercised by locking this PC during a test.
+- Windows may refuse to bring a window to the foreground when another app has
+  focus. JARVIS briefly sets itself always-on-top to get round this, and the
+  window and its sound appear either way.
+- `JarvisWake.exe` is not code-signed (nor is JARVIS.exe), so SmartScreen and
+  some antivirus tools may question it.
+
 ## The production backend (what makes the installer standalone)
 
-Today the brain is `bridge/server.mjs` running the **Claude Agent SDK on the
-developer's Claude Code login**. That is fine for development and must not ship:
-a client PC has no Claude Code, no WSL, and must never hold an Anthropic API
-key (it would be extractable from the install).
+The development build's brain is `bridge/server.mjs` on the **Claude Agent SDK
+and the developer's Claude Code login**. That stays development-only: the Agent
+SDK docs say "Unless previously approved, Anthropic does not allow third party
+developers to offer claude.ai login or rate limits for their products, including
+agents built on the Claude Agent SDK", and a garage PC has no Claude Code anyway.
+A client PC must also never hold the organisation's Anthropic API key: anything
+in an install can be extracted.
 
-Plan:
+What a standalone install runs instead (`bridge.mode: "embedded"`, the default):
 
-1. **Hosted JARVIS API** (your server, not the client): holds the Anthropic API
-   key in a secret manager, runs the agent loop with the Claude API (or the
-   Agent SDK authenticated with an API key), and exposes the same WebSocket
-   frame protocol the interface already speaks (`src/lib/bridge.ts`), so the
-   interface needs no rewrite. Per-user/per-workshop auth, rate limits, spend
-   caps, audit log of tool calls.
-2. **Tools move with it.** Web search/fetch become server-side tools; the
-   interface tools (`display`, `ui`, `show_visuals`, `open_website`, camera)
-   already round-trip over the socket and keep working. Local-machine tools
-   (Chrome extension, shell, phone) stay development-only.
-3. **Client auth.** Sign-in through the system browser (OAuth device or PKCE
-   flow), refresh token stored with Electron `safeStorage` (Windows DPAPI),
-   short-lived access token on the socket. The bridge's origin check is
-   replaced by real authentication.
-4. **Local services in the app.** Anything that must stay on the PC (speech
-   proxy, image/page proxy, `/file`) runs as an Electron `utilityProcess`
-   (works with the RunAsNode fuse off), bound to 127.0.0.1 with a per-launch
-   secret — the `embedded` mode slot in `lib/bridge.cjs`.
-5. **Distribution.** Code-signing certificate (unsigned installers trigger
-   SmartScreen), auto-update (electron-updater + a release feed), the speech
-   model bundled for offline first run, crash reporting.
+```
+Garage PC (Windows only)                               Your server (to build)
+┌──────────────────────────────────────────────┐       ┌───────────────────────────┐
+│ JARVIS.exe main: window, garage records, IPC │       │ JARVIS AI service (https) │
+│  ├ credential store (DPAPI, lib/credentials) │       │  - checks the garage's    │
+│  └ utility process: bundled bridge           │ https │    token (revocable)      │
+│     127.0.0.1:8787, key per launch           │──────►│  - per-garage limits/caps │
+│     provider "anthropic" (bridge/providers)  │Bearer │  - holds the Anthropic API│
+│     JARVIS tools in process, no shell/files  │ token │    key, forwards to the   │
+└──────────────────────────────────────────────┘       │    Claude Messages API    │
+                                                       └───────────────────────────┘
+```
 
-Until (1) exists, the development build is the way to use JARVIS with Claude,
-and it keeps using your Claude Code connection exactly as before.
+* **Provider interface** (`bridge/providers/index.mjs`): `claude-code` (dev,
+  the default for `npm start`), `anthropic` (Claude API), `none`. The
+  `anthropic` provider (`anthropic.mjs`) answers the same `query()` contract
+  as the Agent SDK, so the socket protocol, turn gate, speech and every JARVIS
+  tool are unchanged. Web search/fetch become the API's server tools; there is
+  no shell, no file access and no developer MCP server.
+* **Credentials.** Never in the installer. Each PC stores its own, encrypted
+  with Windows DPAPI under the signed-in user (`%APPDATA%\JARVIS\ai-credential.json`).
+  Until a sign-in screen exists, provide it once by starting JARVIS with
+  `JARVIS_AI_TOKEN` set (a per-installation service token); it is encrypted and
+  removed from the environment. `JARVIS_AI_API_KEY` (an Anthropic API key sent
+  straight to the Claude API) is for a developer testing on their own PC only.
+  The credential reaches the backend over the utility-process port, never
+  through the environment, argv or a log.
+* **Service address.** `ai.baseUrl` in `jarvis-desktop.json` (https only). A
+  service token is never sent anywhere else.
+* **Errors.** Each failure (not set up, bad credential, forbidden, rate limited,
+  service trouble, no internet, timeout) is one plain spoken sentence that says
+  garage records still work (`bridge/providers/errors.mjs`).
+* **Local exposure.** One listening socket, 127.0.0.1:8787. The agent socket
+  also needs the per-launch key (offered as a WebSocket subprotocol, so it is in
+  no URL), because the Origin check cannot stop another local program. A taken
+  port ends the backend with status 78 and a plain message, not a restart
+  loop. The backend is a child of the app and ends with it.
+* **Testing without paying.** `bridge/providers/fake-claude.mjs` speaks the
+  Messages API's streaming format. `npm test` runs the real bridge against it;
+  `npm run desktop:standalone-test` runs the packaged app on Windows against it
+  (fresh PC, service reachable, service down), sampling processes and ports.
+  Neither produces or proves a real Claude answer.
+
+Still to build before garages use it:
+
+1. **The JARVIS AI service**: HTTPS, authenticates installation tokens, per-garage
+   rate limits and spend caps, an audit log, and forwards streaming
+   `POST /v1/messages` to the Claude API with your organisation's API key from
+   a secret manager. Anthropic's Commercial Terms apply; usage is billed per
+   token to that API account.
+2. **Sign-in / activation** in the app instead of the environment variable
+   (device or PKCE flow in the system browser, short-lived tokens).
+3. **Distribution**: code signing (unsigned installers trigger SmartScreen),
+   the update feed, the speech model bundled for offline first run, crash
+   reporting.
+
+The development build is unchanged: WSL mode, your Claude Code login.
 
 ## Building on this machine — what was non-obvious
 

@@ -7,6 +7,9 @@ import { Diagnostics } from './ui/Diagnostics'
 import { InputDeck } from './ui/InputDeck'
 import { Shell } from './ui/Shell'
 import { ScanWorkspace } from './ui/ScanWorkspace'
+import { GarageRecords, pickReceiptFile } from './ui/GarageRecords'
+import { proposeFromModel, runCommand, useGarage } from './garageStore'
+import { matchGarageCommand, type GarageCommand } from './lib/garage/commands'
 import { useScan, takeContext, forgetContext } from './scanStore'
 import { Lightbox } from './ui/Visuals'
 import { useStore } from './store'
@@ -31,6 +34,7 @@ import {
   watchCapture,
   watchVisuals,
   watchOpenLink,
+  watchGarage,
   watchDenied,
   watchUi,
   watchConnection,
@@ -41,7 +45,8 @@ import {
 } from './lib/brain'
 import { startAnalyser, micLevel, releaseMic, MicReleasedError } from './lib/audio'
 import { voiceAllowed } from './lib/voiceMode'
-import { probeCapabilities } from './lib/capabilities'
+import { probeCapabilities, readAiStatus } from './lib/capabilities'
+import { desktop } from './lib/desktop'
 import { env } from './config'
 import { REGISTRY } from './lib/visuals/registry'
 import { itemsFromText, resolveRequest, summarise } from './lib/visuals/resolve'
@@ -67,6 +72,13 @@ import { attachBridge, beginTrace, mark } from './lib/timing'
  *  people say his name and *then* think about what they wanted. */
 const AWAIT_SPEECH_MS = 14000
 
+/** The loading screen is on screen for at least this long, then for as long
+ *  as start-up still needs. Nothing waits past both being true. */
+const BOOT_MIN_MS = 6000
+/** The most the loading screen waits for the backend's first answer — the
+ *  same total the old boot sequence allowed (9.2s + 3s). */
+const BOOT_BACKEND_CEILING_MS = 12200
+
 /** crypto.randomUUID needs a secure context, which a LAN address over plain
  *  http is not. Not worth failing a whole turn over an id. */
 const newId = () =>
@@ -76,10 +88,12 @@ const newId = () =>
 /** The same mishearings voice.ts accepts for the wake word — otherwise a turn
  *  that woke him as "travis" gets that word sent on to the model as a question. */
 const NAME = '(?:jarvis|jarvys|jervis|travis|jarviss|java\'s|jarv)'
+/** "Hi job is": "Hi Jarvis" as the on-device recogniser hears it (turn.ts), only after the greeting. */
+const GREETED_MISHEARING = '(?:hey|hi)[\\s,.!-]*job[\\s-]?is'
 /** A bare vocative — "Jarvis", "hey jarvis" — with nothing asked. */
-const BARE_NAME = new RegExp(`^(?:hey|hi|ok|okay|yo)?\\s*${NAME}[\\s,.!?]*$`, 'i')
+const BARE_NAME = new RegExp(`^(?:(?:hey|hi|ok|okay|yo)?\\s*${NAME}|${GREETED_MISHEARING})[\\s,.!?]*$`, 'i')
 /** A leading vocative on a real command: "Jarvis, what's the weather". */
-const LEADING_NAME = new RegExp(`^(?:hey|hi|ok|okay|yo)?\\s*${NAME}\\b[\\s,.:!?-]*`, 'i')
+const LEADING_NAME = new RegExp(`^(?:(?:hey|hi|ok|okay|yo)?\\s*${NAME}|${GREETED_MISHEARING})\\b[\\s,.:!?-]*`, 'i')
 
 /** The same words twice inside this window is one utterance delivered twice. */
 const DUPLICATE_MS = 2500
@@ -104,6 +118,24 @@ export default function App() {
    *  that arrive before its first word still land beside it. */
   const answerId = useRef<string | null>(null)
   const booting = useRef(false)
+  /**
+   * Set from the moment Always Ready's "Hey Jarvis" opens (or finds) the window
+   * starting up, until the start-up hands over. People carry straight on after
+   * the wake phrase; while this is set, what they say during start-up is the
+   * command, not noise to be ignored (see mode()).
+   */
+  const wokeFromTray = useRef(false)
+  /** A command finished during start-up, answered the moment it ends. */
+  const heardWhileBooting = useRef('')
+  /** Start of a command finished during start-up while the user was still
+   *  talking at the hand-over: sent together with the rest of it. */
+  const bootPrefix = useRef('')
+  const bootPrefixTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const clearBootPrefix = () => {
+    bootPrefix.current = ''
+    if (bootPrefixTimer.current) clearTimeout(bootPrefixTimer.current)
+    bootPrefixTimer.current = null
+  }
   const idleTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   /** The window the current listen was opened with, so hearing the user can
    *  restart it rather than letting it run out mid-question. */
@@ -120,6 +152,8 @@ export default function App() {
    * brake pads" would have nothing for "it" to mean.
    */
   const asides = useRef<string[]>([])
+  /** Whether the turn about to run was typed or spoken, for the garage activity log. */
+  const inputSource = useRef<'chat' | 'voice'>('voice')
   /**
    * Moves whenever Voice Mode or Voice Response changes. A turn only speaks
    * while it still matches the value it started with, so switching mid-answer
@@ -143,6 +177,8 @@ export default function App() {
   }
 
   const goDormant = () => {
+    // Half a command from start-up belongs to that conversation only.
+    clearBootPrefix()
     clearIdle()
     silence()
     turn.current++
@@ -214,6 +250,30 @@ export default function App() {
   }
 
   /**
+   * A garage records command recognised on this computer (lib/garage/commands):
+   * previewed against the workbook, shown in Garage Records, and answered in a
+   * line. Nothing about it goes to the model — not the name, not the number.
+   * The model is only told, on the next turn, that the interface handled one.
+   */
+  const answerGarage = async (cmd: GarageCommand, turnId: string, spk: ReturnType<typeof createSpeaker>) => {
+    const s = store.getState()
+    let line: string
+    try {
+      // A registration is spelled back only by a voice on this machine.
+      line = await runCommand(cmd, inputSource.current, pickReceiptFile, { readBack: currentVoiceName() !== 'ElevenLabs' })
+    } catch (err) {
+      console.error('[garage] command failed:', (err as Error)?.name ?? 'error')
+      line = 'Garage records could not do that, sir.'
+    }
+    s.ensureTurn(turnId)
+    s.setPhase('speaking')
+    s.appendToLastTurn(line)
+    spk.push(line)
+    if (usingBridge) asides.current.push('(Context: the interface itself just handled a garage records request on screen; its details stay on screen.)')
+    return line
+  }
+
+  /**
    * "Read the full explanation aloud": the previous answer, all of it, spoken.
    * Nothing goes to the model — the words are already on screen. With Voice
    * Response off it says so on screen rather than overriding the switch.
@@ -241,13 +301,17 @@ export default function App() {
     /** Voice settings unchanged since this turn began: it may still speak. */
     const voiceLive = () => myAudio === audioEpoch.current
 
+    // Garage records commands are handled here, on this computer: customer
+    // details in them never reach the model. "Confirm" only means something
+    // while a preview is waiting for it.
+    const garageCmd = matchGarageCommand(said, { pending: !!useGarage.getState().pending })
     // Only an utterance that is wholly an open or search command, nothing more.
-    const command = matchOpenCommand(said)
+    const command = garageCmd ? null : matchOpenCommand(said)
     const local = command ? buildLink(command) : null
     // "More detail" and "read it all out" are about the previous answer, so
     // the mechanic never has to repeat the question.
-    const request = local ? null : detailRequest(said)
-    const trace = beginTrace(said, local || request === 'read-full' ? 'local' : 'model')
+    const request = local || garageCmd ? null : detailRequest(said)
+    const trace = beginTrace(said, local || garageCmd || request === 'read-full' ? 'local' : 'model')
 
     clearIdle()
     const s = store.getState()
@@ -289,7 +353,12 @@ export default function App() {
       let text: string
       /** The bridge is still putting this answer's pictures up. */
       let presenting = false
-      if (local) {
+      if (garageCmd) {
+        mark(trace, 'sent')
+        text = await answerGarage(garageCmd, turnId, spk)
+        mark(trace, 'firstText')
+        requestAnimationFrame(() => mark(trace, 'firstShown'))
+      } else if (local) {
         mark(trace, 'sent')
         text = answerLocally(local, turnId, spk)
         mark(trace, 'firstText')
@@ -432,8 +501,9 @@ export default function App() {
       }
 
       // The bridge keeps conversation state in its own session, so history is
-      // only threaded through on the direct path.
-      if (!usingBridge) {
+      // only threaded through on the direct path. A garage command never is:
+      // it was handled here precisely so its customer details stay here.
+      if (!usingBridge && !garageCmd) {
         history.current.push({ role: 'user', content: said })
         history.current.push({ role: 'assistant', content: text || '…' })
         if (history.current.length > 16) {
@@ -470,6 +540,7 @@ export default function App() {
         // cut him off; now he has finished, it is the next turn.
         const next = queued.current
         queued.current = ''
+        if (next) inputSource.current = 'chat'
         if (next) void respond(next)
         // Stay open. Having to say his name again to add one more sentence is
         // the difference between a conversation and a vending machine. How long
@@ -490,12 +561,29 @@ export default function App() {
    */
   const mode = (): VoiceMode => {
     const phase = store.getState().phase
+    // Starting up because "Hey Jarvis" was heard from the tray: the command
+    // is usually spoken now, over the loading screen, so it is listened for.
+    // Measured through the real microphone: with this 'deaf', every command
+    // said straight after a tray wake was discarded, and only one spoken after
+    // the "Yes, sir?" that follows start-up was heard.
+    if (phase === 'boot' && wokeFromTray.current && !audible()) return 'command'
     if (phase === 'offline' || phase === 'boot') return 'deaf'
     if (isBusy(phase) || audible()) return 'guard'
     return phase === 'dormant' ? 'wake' : 'command'
   }
 
-  const onWake = (trailing: string) => {
+  /**
+   * @param greet - answer "Yes, sir?" first. Only for a wake that opened the
+   *   window from the tray, where the mechanic has waited through start-up
+   *   anyway. Otherwise he goes straight to listening, with the wake chime
+   *   and the LISTENING indicator: people carry straight on after "Hi
+   *   Jarvis", and while he is audible only "Hi Jarvis" is heard, so a
+   *   command spoken over the greeting was thrown away. Measured through the
+   *   real microphone: "Hi Jarvis" … "add number plate GK53 UJL" arrived as
+   *   "Wake sir at number plate gk53 ujl", recorded over "Yes, sir?", and was
+   *   ignored as his own voice.
+   */
+  const onWake = (trailing: string, { greet = false } = {}) => {
     // Voice Mode off: nothing heard reaches a turn, even a transcript that
     // was already on its way when the switch went.
     if (!store.getState().voiceMode) return
@@ -504,6 +592,13 @@ export default function App() {
 
     store.getState().setError(null)
     sfx.play('wake')
+    // Heard by this page while its window was hidden: bring it forward.
+    desktop()?.alwaysReady?.pageWake?.()
+
+    if (!greet) {
+      listen(AWAIT_SPEECH_MS)
+      return
+    }
 
     // "Jarvis, what's happening in AI this week" in one breath. Waiting for a
     // greeting he didn't need is the most common way an assistant wastes time
@@ -610,6 +705,7 @@ export default function App() {
     }
     // Anything half-said is superseded by what was typed.
     voice.current?.cancel()
+    inputSource.current = 'chat'
     void respond(said)
   }
 
@@ -638,7 +734,17 @@ export default function App() {
     // was already on its way when the switch went.
     if (!store.getState().voiceMode) return
     const phase = store.getState().phase
+    // Said over the loading screen after a tray wake: kept, and answered as
+    // soon as start-up hands over (Always Ready, below).
+    if (phase === 'boot' && wokeFromTray.current) {
+      heardWhileBooting.current = heardWhileBooting.current ? `${heardWhileBooting.current} ${text}` : text
+      return
+    }
     if (phase === 'offline' || phase === 'boot' || phase === 'dormant') return
+    if (bootPrefix.current) {
+      text = `${bootPrefix.current} ${text}`
+      clearBootPrefix()
+    }
     // Never a turn while he is busy or audible. The voice loop already holds
     // to this; a hold timer or a late transcript must not get round it.
     if (isBusy(phase) || audible()) return
@@ -658,6 +764,7 @@ export default function App() {
       return
     }
 
+    inputSource.current = 'voice'
     void respond(said)
   }
 
@@ -668,8 +775,17 @@ export default function App() {
     store.getState().setCaption(text)
   }
 
+  /** The last error the voice loop put on screen, so its all-clear removes only that. */
+  const voiceError = useRef('')
   const onVoiceError = (message: string) => {
-    store.getState().setError(message)
+    const s = store.getState()
+    if (!message) {
+      if (voiceError.current && s.error === voiceError.current) s.setError(null)
+      voiceError.current = ''
+      return
+    }
+    voiceError.current = message
+    s.setError(message)
   }
 
   // -- the microphone, under Voice Mode ------------------------------------
@@ -704,6 +820,7 @@ export default function App() {
       onPartial,
       onUtterance,
       onError: onVoiceError,
+      onStatus: (m) => store.getState().setMic(m),
     })
     // Switched off (or on and off again) while that was starting.
     if (gen !== voiceGen.current || !store.getState().voiceMode) {
@@ -712,6 +829,8 @@ export default function App() {
       return
     }
     voice.current = v
+    // This window now hears "Hi Jarvis" itself; the background listener stands down while it is on screen.
+    if (v.live()) desktop()?.alwaysReady?.voiceActive?.(true)
   }
 
   /**
@@ -719,17 +838,33 @@ export default function App() {
    * thrown away, the microphone released. Typed chat is untouched.
    */
   const stopListening = () => {
+    clearBootPrefix()
     voiceGen.current++
     voice.current?.cancel()
     voice.current?.stop()
     voice.current = null
     releaseMic()
+    desktop()?.alwaysReady?.voiceActive?.(false)
     const s = store.getState()
+    s.setMic(null)
     s.setCaption('')
     if (s.phase === 'listening' || s.phase === 'waking') {
       clearIdle()
       s.setPhase('dormant')
     }
+  }
+
+  /**
+   * Retry microphone: let go of the device and open it afresh — a fresh
+   * permission check, the current default device, a new voice loop. What a
+   * mechanic would otherwise do by restarting the app.
+   */
+  const retryMic = () => {
+    if (!store.getState().voiceMode) return
+    console.info('[jarvis] voice: microphone retry requested')
+    stopListening()
+    store.getState().setError(null)
+    void startListening()
   }
 
   // -- power on -------------------------------------------------------------
@@ -750,6 +885,9 @@ export default function App() {
       // for the rest of the page, recoverable only by reloading. Reset it and
       // put the button back so the user can simply press it again.
       booting.current = false
+      // A tray wake does not outlive the start-up it began.
+      wokeFromTray.current = false
+      heardWhileBooting.current = ''
       console.error('[jarvis] power-up failed:', err)
       store.getState().setPhase('offline')
       store
@@ -772,9 +910,16 @@ export default function App() {
     // The score. Must be started from inside this click handler for the same
     // reason as the rest of the audio.
     music.enable()
-    music.playBoot()
+    // Not when "Hey Jarvis" from the tray started this: the user is talking
+    // now, and a start-up cue at 0.85 for ~17s over the microphone is what
+    // they are talking against (see wokeFromTray).
+    if (!wokeFromTray.current) music.playBoot()
     music.startAmbient()
 
+    // The loading screen appears with this phase; its minimum time on screen
+    // is counted from here.
+    const shownAt = Date.now()
+    s.setBootProgress(null)
     s.setPhase('boot')
 
     watchServers((servers) => store.getState().setConnected(servers))
@@ -812,6 +957,13 @@ export default function App() {
       store.getState().addWebNote(id, { kind: 'link', label: link.label, url: link.url, opened })
       return { summary: describeOpen(link, opened) }
     })
+
+    /**
+     * A garage records proposal from the model. Untrusted, and handled like
+     * the local commands: previewed on screen, confirmed by the mechanic. The
+     * reply says what is on screen and carries no record details.
+     */
+    watchGarage(async (raw) => ({ summary: await proposeFromModel(raw) }))
 
     /** A web service turned JARVIS away. Said on screen, by name. */
     watchDenied((d) => {
@@ -908,8 +1060,19 @@ export default function App() {
     // In bridge mode the conversation lives in the agent session, which is tied
     // to the socket — so a drop silently wipes his memory while the transcript
     // on screen still shows it. Better to say so than to let him quietly forget.
+    // Connected, so ask the backend whether Claude itself can answer: the
+    // status shows "Not configured" rather than "Online" when it cannot.
+    const learnAi = () => void readAiStatus().then((ai) => store.getState().setAi(ai))
     watchConnection((state) => {
-      if (state === 'lost') {
+      if (state === 'open') {
+        // The first connection, made late: the backend was still starting when
+        // the boot gave up waiting, or the first question dialled it.
+        store.getState().setLink('online')
+        store.getState().setConnected(connectedLabels())
+        const err = store.getState().error
+        if (err && /backend|bridge/i.test(err)) store.getState().setError(null)
+        learnAi()
+      } else if (state === 'lost') {
         store.getState().setLink('offline')
         store.getState().setError('Bridge connection lost — reconnecting.')
       } else if (state === 'reconnected') {
@@ -918,6 +1081,7 @@ export default function App() {
         useScan.getState().newConversation()
         detailTold.forget()
         store.getState().setLink('online')
+        learnAi()
         store
           .getState()
           .setError('Bridge reconnected. The previous conversation was not kept.')
@@ -929,6 +1093,7 @@ export default function App() {
       // must not report itself online on the way past.
       .then(() => {
         if (usingBridge || env.anthropicKey) store.getState().setLink('online')
+        if (usingBridge) learnAi()
       })
       .catch((err: Error) => {
         store.getState().setLink('offline')
@@ -960,24 +1125,45 @@ export default function App() {
       }, 200)
     }
 
-    // Long enough for the four-beat start-up sequence in Boot.tsx to play —
-    // status bar, rings, suit schematic, reactor power-up — before the live
-    // interface takes over. Kept a touch under the boot cue so the music is
-    // still rising as the reactor lands.
-    await new Promise((r) => setTimeout(r, 9200)) // boot sequence
-    await warming
+    // The loading screen (Boot.tsx) stays up for the real start-up steps and
+    // for at least BOOT_MIN_MS, and comes down the moment both are true.
+    // Its bar moves only as each step really finishes.
+    const STEPS = 3
+    const stepDone = (n: number) => store.getState().setBootProgress(n / STEPS)
+    store.getState().setBootProgress(0)
+
+    // 1. The backend. Waited for up to BOOT_BACKEND_CEILING_MS from the screen
+    // appearing (what the old boot sequence allowed in total). A backend still
+    // starting after that keeps being dialled in the background
+    // (connectWhileStarting) and the status changes by itself when it answers.
+    const backendSettled = await Promise.race([
+      warming.then(() => true),
+      new Promise<false>((r) => setTimeout(() => r(false), Math.max(0, BOOT_BACKEND_CEILING_MS - (Date.now() - shownAt)))),
+    ])
+    if (backendSettled) stepDone(1)
     store.getState().setConnected(connectedLabels())
     store.getState().setVoice(currentVoiceName())
 
-    // Ask the bridge which speech engines exist before the loop starts, so the
-    // first turn already uses ElevenLabs when a key is present and the browser
-    // fallback when it is not — no flag, no reload.
+    // 2. Ask the bridge which speech engines exist before the loop starts, so
+    // the first turn already uses ElevenLabs when a key is present and the
+    // browser fallback when it is not — no flag, no reload.
     await probeCapabilities()
+    stepDone(2)
 
-    // The voice loop runs while Voice Mode is on; off, the microphone is never
-    // opened and JARVIS is typed to.
+    // 3. The voice loop runs while Voice Mode is on; off, the microphone is
+    // never opened and JARVIS is typed to.
     if (store.getState().voiceMode) await startListening()
+    stepDone(3)
 
+    // Ready. Hold the screen only for whatever is left of its minimum.
+    const readyMs = Date.now() - shownAt
+    const left = BOOT_MIN_MS - readyMs
+    if (left > 0) await new Promise((r) => setTimeout(r, left))
+
+    console.info(
+      `[jarvis] loading screen: ready after ${readyMs}ms, closed after ${Date.now() - shownAt}ms` +
+        (backendSettled ? '' : ' (backend still starting)'),
+    )
     store.getState().setPhase('dormant')
   }
 
@@ -1012,6 +1198,93 @@ export default function App() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phase])
+
+  // -- Always Ready -----------------------------------------------------------
+
+  /**
+   * "Hey Jarvis" heard by the desktop app's background listener — possibly
+   * with this window opened just for it. Treated like the Space bar: power up
+   * from the ignition screen and answer once booted, answer from standby, and
+   * leave him be if he is already listening or answering (the page's own wake
+   * word heard the same words and got there first). The phrase was heard
+   * outside the page and is never sent anywhere as a question.
+   */
+  useEffect(() => {
+    const ready = desktop()?.alwaysReady
+    if (!ready) return
+    let waiting: (() => void) | null = null
+    const answerOnceBooted = () => {
+      waiting?.()
+      wokeFromTray.current = true
+      heardWhileBooting.current = ''
+      // A start-up that never finishes. Not silent: anything heard is dropped
+      // with a line in the log, and listening during start-up stops.
+      const give = setTimeout(() => {
+        if (heardWhileBooting.current) console.info('[jarvis] always ready: start-up took over 60s; what was said during it was dropped')
+        heardWhileBooting.current = ''
+        waiting?.()
+      }, 60_000)
+      const unsubscribe = store.subscribe((s) => {
+        if (s.phase !== 'dormant') return
+        waiting?.()
+        const said = heardWhileBooting.current
+        heardWhileBooting.current = ''
+        // Still talking, or words still on their way to the recogniser: no
+        // greeting over them (it would make the rest of the sentence his).
+        // Asked of the voice loop, not read off the indicator: while the speech
+        // model loads in a freshly opened window the indicator says "loading"
+        // with the command queued behind it, and greeting then turned the
+        // command, transcribed a moment later, into "heard over him".
+        const mid = Boolean(voice.current?.held() || voice.current?.pending())
+        console.info(`[jarvis] always ready: booted, ${said ? 'answering what was said during start-up' : mid ? 'still hearing the command' : 'greeting'}`)
+        if (said && mid) {
+          // Part finished, part still being said: one command, not two. The
+          // first part waits for the rest, or goes alone if nothing follows.
+          onWake('', { greet: false })
+          clearBootPrefix()
+          bootPrefix.current = said
+          // Goes alone only once nothing more is on its way.
+          const sendAlone = () => {
+            bootPrefixTimer.current = null
+            if (!bootPrefix.current) return
+            if (voice.current?.held() || voice.current?.pending()) {
+              bootPrefixTimer.current = setTimeout(sendAlone, 1000)
+              return
+            }
+            const p = bootPrefix.current
+            clearBootPrefix()
+            if (store.getState().phase === 'listening') onUtterance(p)
+          }
+          bootPrefixTimer.current = setTimeout(sendAlone, 8000)
+        } else if (said) {
+          onWake('', { greet: false })
+          onUtterance(said)
+        } else if (mid) onWake('', { greet: false })
+        else onWake('', { greet: true })
+      })
+      waiting = () => {
+        clearTimeout(give)
+        unsubscribe()
+        wokeFromTray.current = false
+        waiting = null
+      }
+    }
+    const off = ready.onWake(() => {
+      const phase = store.getState().phase
+      console.info(`[jarvis] always ready: wake from the desktop (${phase})`)
+      if (phase === 'offline') {
+        // Before power-on, so start-up already knows it was woken by voice.
+        answerOnceBooted()
+        void powerOn()
+      } else if (phase === 'boot') answerOnceBooted()
+      else if (phase === 'dormant') onWake('')
+    })
+    return () => {
+      off()
+      waiting?.()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   // -- voice response -------------------------------------------------------
 
@@ -1198,8 +1471,9 @@ export default function App() {
   return (
     <>
       <Scene />
-      <Shell onTalk={beginTurn} onAsk={submitText} />
+      <Shell onTalk={beginTurn} onAsk={submitText} onMicRetry={retryMic} />
       <ScanWorkspace onAsk={submitText} />
+      <GarageRecords />
       <Hud />
       <Boot />
       <Diagnostics />

@@ -8,10 +8,11 @@
 # the Windows side. On a Windows machine with Node, plain
 # `npx electron-builder --win` does everything.
 #
-# The app contains the shell (desktop/) and the built interface (dist/) only.
-# No node_modules: the interface is bundled by Vite, and the shell uses nothing
-# but Electron and Node built-ins. The bridge is NOT inside this build — see
-# "What the installer does not contain yet" in desktop/README.md.
+# The app contains the shell (desktop/), the built interface (dist/) and the
+# bundled backend (desktop/lib/backend/, from bridge/ by bundle-backend.mjs),
+# which runs as a utility process — no WSL, no Node, no repository. No
+# node_modules: everything is bundled. No credential of any kind is packaged;
+# each PC stores its own, encrypted (desktop/lib/credentials.cjs).
 appId: ai.jarvis.automotive
 productName: JARVIS
 copyright: JARVIS Automotive
@@ -22,13 +23,23 @@ files:
   - package.json
   - desktop/main.cjs
   - desktop/preload.cjs
+  - desktop/always-ready.html
+  - desktop/always-ready.js
+  - desktop/always-ready-preload.cjs
   - desktop/lib/*.cjs
+  - desktop/lib/backend/*.mjs
   - desktop/build-info.json
   - desktop/build/icon.ico
   - desktop/build/icon.png
   - dist/**/*
   - "!node_modules/**/*"
 asar: true
+# Always Ready's wake listener (desktop/wake/, compiled by build-wake.mjs) is a
+# program, and programs cannot run from inside the asar: it goes beside it, in
+# resources\wake\.
+extraResources:
+  - from: desktop/wake/bin/JarvisWake.exe
+    to: wake/JarvisWake.exe
 # Publishing is CI's job (.github/workflows/release.yml), with a signed
 # manifest electron-builder does not produce. Never from a developer machine.
 publish: null

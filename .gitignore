@@ -45,3 +45,14 @@ desktop/jarvis-desktop.json
 
 # Written at package time by desktop/scripts/stamp-build.mjs.
 desktop/build-info.json
+
+# Bundled at package time by desktop/scripts/bundle-garage.mjs.
+desktop/lib/garage-host.cjs
+
+# Bundled at package time by desktop/scripts/bundle-backend.mjs.
+desktop/lib/backend/
+
+# Copied out of node_modules by scripts/vendor.mjs — receipt OCR runtime and language data.
+public/tesseract/
+# Compiled at package time by desktop/scripts/build-wake.mjs.
+desktop/wake/bin/

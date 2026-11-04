@@ -16,15 +16,18 @@
  */
 
 import { WebSocketServer } from 'ws'
-import { query } from '@anthropic-ai/claude-agent-sdk'
+import { selectProvider } from './providers/index.mjs'
+import { DIAGNOSTIC_RULES } from './prompts.mjs'
 import { displayServer } from './panels.mjs'
 import { uiServer } from './ui.mjs'
 import { chromeAvailable, chromeServer } from './chrome.mjs'
 import { visionServer } from './vision.mjs'
 import { visualsServer } from './visuals.mjs'
 import { webServer, deniedService } from './web.mjs'
+import { garageServer, handleGarageHttp } from './garage.mjs'
 import { homedir, tmpdir } from 'node:os'
 import { readFileSync, realpathSync } from 'node:fs'
+import { timingSafeEqual } from 'node:crypto'
 import { readFile, realpath, stat } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve as resolvePath } from 'node:path'
 import { openRemote, proxyError, vetTarget, PROXY_UA } from './net.mjs'
@@ -56,6 +59,63 @@ if (process.env.JARVIS_EXIT_WITH_STDIN === '1') {
   })
   process.stdin.resume()
 }
+
+/**
+ * What the desktop app hands over when it runs the bridge as its own utility
+ * process (desktop/lib/bridge.cjs, 'embedded' mode): the AI credential and the
+ * key the interface must present. Sent over the process port rather than the
+ * environment, so neither appears in a process listing or reaches any child.
+ * A bridge started by hand has no port and reads its environment instead.
+ */
+async function receiveSecrets() {
+  const port = process.parentPort
+  if (!port) return {}
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve({}), 5000)
+    port.once('message', (event) => {
+      clearTimeout(timer)
+      const data = event?.data
+      resolve(data && typeof data === 'object' ? data : {})
+    })
+  })
+}
+const SECRETS = await receiveSecrets()
+
+/** The AI behind the bridge. See providers/index.mjs. */
+const AI = selectProvider({ env: process.env, secrets: SECRETS.ai ?? null })
+const DEV_PROVIDER = AI.name === 'claude-code'
+
+/**
+ * The key the interface must offer to open the agent socket, which is where
+ * the AI usage is. The Origin check stops web pages; it cannot stop another
+ * program on this PC, which can claim any Origin it likes. Per launch, made by
+ * the desktop app and given only to its own window. Unset for `npm start`,
+ * where the browser workflow has no way to learn one.
+ */
+const CLIENT_KEY = typeof SECRETS.clientKey === 'string' ? SECRETS.clientKey : process.env.JARVIS_CLIENT_KEY ?? ''
+delete process.env.JARVIS_CLIENT_KEY
+// Run by the desktop app, a missing key means the hand-over failed; serving
+// an open socket instead would fail open. Exit, and let the app say so.
+if (process.parentPort && !/^[A-Za-z0-9_-]{20,128}$/.test(CLIENT_KEY)) {
+  console.error('[jarvis] the desktop app did not hand over a valid socket key; not starting.')
+  process.exit(2)
+}
+const KEY_PROTOCOL = 'jarvis-key.'
+
+function keyAccepted(header) {
+  if (!CLIENT_KEY) return true
+  const offered = String(header ?? '')
+    .split(',')
+    .map((s) => s.trim())
+    .find((s) => s.startsWith(KEY_PROTOCOL))
+  if (!offered) return false
+  const a = Buffer.from(offered.slice(KEY_PROTOCOL.length))
+  const b = Buffer.from(CLIENT_KEY)
+  return a.length === b.length && timingSafeEqual(a, b)
+}
+
+/** Exit status the desktop supervisor reads as "the port is taken": not worth restarting. */
+const EXIT_PORT_IN_USE = 78
 
 /**
  * A crash here takes the whole assistant down mid-sentence, and most of what
@@ -264,7 +324,9 @@ function configuredServers() {
   }
 }
 
-const MCP_SERVERS = configuredServers()
+// Someone else's MCP servers are a development convenience: the Claude API
+// provider runs only the bridge's own tools.
+const MCP_SERVERS = DEV_PROVIDER ? configuredServers() : {}
 
 /** MCP tools arrive as `mcp__<server>__<tool>`. */
 const mcpServerOf = (toolName) =>
@@ -379,6 +441,10 @@ function decideTool(name) {
     // is fetched, signed in to or submitted.
     if (server === 'jarvis_web') return true
 
+    // Garage records. The tool only PROPOSES: it puts a preview on screen and
+    // the mechanic confirms it there, so there is nothing here to withhold.
+    if (server === 'jarvis_garage') return true
+
     const tool = mcpToolOf(name)
     if (EFFECTFUL_VERB.test(tool) && !VETO_EXEMPT.has(`${server}__${tool}`)) {
       return ALLOW_WRITES
@@ -389,15 +455,6 @@ function decideTool(name) {
   }
   return ALLOW_WRITES
 }
-
-/**
- * How a diagnostic answer is written — shared with the direct path, which
- * reads the same file, so the two cannot drift apart.
- */
-const DIAGNOSTIC_RULES = readFileSync(
-  new URL('../src/lib/prompts/diagnostic-answers.md', import.meta.url),
-  'utf8',
-)
 
 const SYSTEM_PROMPT = `You are JARVIS. You are speaking out loud to one person.
 
@@ -590,6 +647,14 @@ Your eyes:
   will see it. Curiosity is not a reason.
 - Describe a watch as a sequence — what changed between the frames — not as a
   list of pictures. They know what their own hands look like.
+
+Garage records:
+- The garage keeps customers, vehicles and purchases in a workbook. When the
+  mechanic asks to add, find, change or show any of them, use \`garage_action\`.
+- You only propose. The change appears on the Garage Records screen and the
+  mechanic confirms it there. Never say it has been saved; say it is ready to
+  confirm. Put in only what they said — never a guessed number, date or name.
+- Customer details are not given to you and must not be read aloud.
 
 Using tools:
 - You have real tools on this machine. Use them rather than guessing.
@@ -841,6 +906,18 @@ const handleRequest = async (req, res) => {
     return res.end()
   }
 
+  // Garage records for the browser build (the desktop app uses IPC instead).
+  if (req.method === 'POST' && req.url === '/garage') {
+    try {
+      return await handleGarageHttp(req, res, cors, originAllowed)
+    } catch (err) {
+      console.error('[jarvis] /garage failed:', err?.code ?? err?.name ?? 'error')
+      if (res.headersSent) return res.destroy()
+      res.writeHead(500, cors)
+      return res.end('garage records failed')
+    }
+  }
+
   if (req.method === 'GET' && req.url === '/health') {
     // The browser reads this once at boot to decide which voice engine to use.
     // Both premium paths ride the same ElevenLabs key, so both flags track it:
@@ -849,7 +926,12 @@ const handleRequest = async (req, res) => {
     // student with nothing configured still has a working assistant.
     const eleven = Boolean(elevenKey())
     res.writeHead(200, { ...cors, 'content-type': 'application/json' })
-    return res.end(JSON.stringify({ ok: true, tts: eleven, stt: eleven }))
+    // `ai` says whether questions can be answered at all, so the interface
+    // and the desktop app can tell "bridge down" from "AI not set up".
+    const ai = { provider: AI.name, ready: AI.ready, code: AI.code }
+    // `keyed`: this bridge belongs to one desktop launch and will refuse
+    // anyone else's key, so another launch must not try to reuse it.
+    return res.end(JSON.stringify({ ok: true, tts: eleven, stt: eleven, ai, keyed: Boolean(CLIENT_KEY) }))
   }
 
   // Serve local image files to the page. Screenshots and generated art land on
@@ -1160,12 +1242,36 @@ const wss = new WebSocketServer({
       )
       return done(false, 403, 'Forbidden')
     }
+    if (!keyAccepted(req.headers['sec-websocket-protocol'])) {
+      console.warn('[jarvis] rejected websocket without the desktop app\'s key')
+      return done(false, 401, 'Unauthorized')
+    }
     done(true)
   },
+  // A client that offered the key also offered this; the browser drops a
+  // socket whose server picked none of the protocols it asked for.
+  handleProtocols: (protocols) => (protocols.has('jarvis.v1') ? 'jarvis.v1' : false),
 })
+
+/**
+ * Listening failed. The WebSocket server re-emits the HTTP server's errors, and
+ * an emitter with no listener throws, so both get the handler.
+ */
+const listenFailed = (err) => {
+  if (err?.code === 'EADDRINUSE') {
+    console.error(`[jarvis] port ${PORT} is already in use by another program; the bridge cannot start.`)
+    process.exit(EXIT_PORT_IN_USE)
+  }
+  console.error('[jarvis] server error:', err)
+  process.exit(1)
+}
+server.on('error', listenFailed)
+wss.on('error', listenFailed)
 server.listen(PORT, HOST)
 
 console.log(`[jarvis] bridge listening on ws://${HOST ?? 'localhost'}:${PORT}`)
+console.log(`[jarvis] AI: ${AI.name} — ${AI.ready ? AI.detail : `NOT AVAILABLE (${AI.detail})`}`)
+if (CLIENT_KEY) console.log('[jarvis] agent socket requires the desktop app key')
 console.log(
   `[jarvis] speech ${elevenKey() ? 'via ElevenLabs (key from MCP config)' : 'using browser fallback voice'}`,
 )
@@ -1181,7 +1287,7 @@ console.log(
 // at all because an extension that is simply not running is indistinguishable
 // at the tool boundary from one that is broken, and this is the one place the
 // difference can be stated before anybody asks a question that depends on it.
-void chromeAvailable().then((ok) => {
+if (DEV_PROVIDER) void chromeAvailable().then((ok) => {
   console.log(
     ok
       ? `[jarvis] browser control ready${ALLOW_WRITES ? '' : ' (reading only — clicking and typing need JARVIS_ALLOW_WRITES=1)'}`
@@ -1472,6 +1578,8 @@ wss.on('connection', (socket) => {
     if (name.startsWith('mcp__jarvis_ui__')) return
     // Pictures beside the answer are the display too, not work being done.
     if (name === 'mcp__jarvis_auto__show_visuals') return
+    // So is a garage preview: it is on the Garage Records screen.
+    if (name === 'mcp__jarvis_garage__garage_action') return
     if (decideTool(name)) return sendTurn({ type: 'tool', name })
     if (id) heldTools.set(id, name)
   }
@@ -1483,7 +1591,7 @@ wss.on('connection', (socket) => {
     if (!failed) sendTurn({ type: 'tool', name })
   }
 
-  const session = query({
+  const session = AI.query({
     prompt: userMessages(),
     options: {
       // Everything Claude Code has configured, plus the HUD as an in-process
@@ -1504,7 +1612,8 @@ wss.on('connection', (socket) => {
         // The user's own Chrome, over the extension's native-host socket. It
         // holds no per-connection state, but it is built here with the rest so
         // the write gate is read once, at the same point as everything else.
-        jarvis_chrome: chromeServer({ allowWrites: ALLOW_WRITES }),
+        // Development only: the Claude extension in the developer's Chrome.
+        ...(DEV_PROVIDER ? { jarvis_chrome: chromeServer({ allowWrites: ALLOW_WRITES }) } : {}),
         // The camera, which unlike everything else here has to ask and wait.
         jarvis_eyes: visionServer(ask),
         // Pictures beside automotive answers. Asks the browser, like the
@@ -1512,6 +1621,9 @@ wss.on('connection', (socket) => {
         jarvis_auto: visualsServer(ask, () => answering),
         // Google and eBay UK, opened in the browser the interface is in.
         jarvis_web: webServer(ask, () => answering),
+        // Garage records: a structured proposal, previewed and confirmed on
+        // screen. Never the records themselves.
+        jarvis_garage: garageServer(ask, () => answering),
       },
       // A plain system prompt, not the claude_code preset. The preset is
       // tuned for a coding agent — verbose, file-oriented, and a large chunk
@@ -1707,7 +1819,10 @@ wss.on('connection', (socket) => {
               )
               sendTurn({
                 type: 'error',
-                message: RESULT_FAILURES[msg.subtype] ?? RESULT_FAILURES.default,
+                // The Claude API provider says what went wrong in words that
+                // can be spoken (providers/errors.mjs).
+                message: msg.jarvis_message ?? RESULT_FAILURES[msg.subtype] ?? RESULT_FAILURES.default,
+                ...(msg.jarvis_code ? { code: msg.jarvis_code } : {}),
               })
             }
             // One turn's tool ids are never referred to again, and these

@@ -98,6 +98,10 @@ export function watchVisuals(
 }
 
 /** Opening a site for the user, requested by the bridge's `open_website`. Bridge-only. */
+export function watchGarage(fn: (request: unknown) => Promise<bridge.GarageResult>): void {
+  if (usingBridge) bridge.watchGarage(fn)
+}
+
 export function watchOpenLink(fn: (request: unknown) => bridge.OpenLinkResult): void {
   if (usingBridge) bridge.watchOpenLink(fn)
 }

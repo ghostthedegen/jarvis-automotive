@@ -79,6 +79,28 @@ export const BRIDGE_WS_URL =
 export const BRIDGE_HTTP_URL = BRIDGE_WS_URL.replace(/^ws/, 'http')
 
 /**
+ * The desktop app's per-launch key for the agent socket, offered as a
+ * WebSocket subprotocol so it never appears in a URL. Asked of the shell over
+ * IPC, never on a command line. Empty in a browser tab, where the bridge
+ * started by `npm start` asks for none. Never rejects.
+ */
+let bridgeKeyPromise: Promise<string> | null = null
+export function bridgeKey(): Promise<string> {
+  bridgeKeyPromise ??= (async () => {
+    if (typeof window === 'undefined') return ''
+    const get = (window as unknown as { jarvisDesktop?: { bridgeKey?: unknown } }).jarvisDesktop?.bridgeKey
+    if (typeof get !== 'function') return ''
+    try {
+      const key: unknown = await get()
+      return typeof key === 'string' && /^[A-Za-z0-9_-]{20,128}$/.test(key) ? key : ''
+    } catch {
+      return ''
+    }
+  })()
+  return bridgeKeyPromise
+}
+
+/**
  * In the desktop app the shell decides where the bridge is (desktop config)
  * and starts it there, so its address wins over the one baked in at build
  * time. Read directly rather than through lib/desktop.ts, which would make

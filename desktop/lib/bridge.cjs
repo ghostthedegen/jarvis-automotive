@@ -5,9 +5,14 @@
  *
  * Three modes, from desktop config (see loadConfig):
  *
- *   'external' — never start anything. Use whatever answers /health at `url`,
- *                and say so plainly if nothing does. The default, and the only
- *                mode a machine without the developer's setup can use today.
+ *   'embedded' — the default. The bridge is bundled into the app
+ *                (desktop/lib/backend/server.mjs) and run by Electron's own
+ *                Node as a utility process: no WSL, no Node install, no
+ *                repository. It answers with the Claude API provider
+ *                (bridge/providers) using the credential in this PC's
+ *                encrypted store, which is handed over the process port, not
+ *                the environment. A utility process is a child of the app and
+ *                ends with it, so nothing is left holding the port.
  *
  *   'wsl'      — DEVELOPMENT ONLY. If nothing answers, start the bridge inside
  *                WSL through wsl.exe, from the repository, on the developer's
@@ -15,10 +20,11 @@
  *                (JARVIS_EXIT_WITH_STDIN), so when this app quits, crashes or is
  *                killed the bridge exits with it instead of holding the port.
  *
- *   (planned) 'embedded' — the production backend shipped inside the app and
- *                run with Electron's own Node as a utilityProcess, talking to a
- *                hosted, authenticated JARVIS API instead of Claude Code. See
- *                desktop/README.md. Not in this build.
+ *   'external' — never start anything. Use whatever answers /health at `url`,
+ *                and say so plainly if nothing does.
+ *
+ * In every mode a bridge already answering at `url` is reused rather than
+ * duplicated.
  *
  * A bridge that was already running when the app started is left running when
  * it quits: we did not start it, so it is not ours to stop.
@@ -30,6 +36,8 @@ const http = require('node:http')
 const HEALTH_TIMEOUT_MS = 1500
 const START_TIMEOUT_MS = 90_000
 const MAX_RESTARTS = 3
+/** bridge/server.mjs exits with this when the port is taken: restarting cannot help. */
+const EXIT_PORT_IN_USE = 78
 
 function probe(url) {
   return new Promise((resolve) => {
@@ -62,6 +70,7 @@ function wslArgs(cfg) {
     'JARVIS_BRIDGE_HOST=127.0.0.1',
     `JARVIS_BRIDGE_PORT=${port}`,
   ]
+  if (cfg.clientKey) env.push(`JARVIS_CLIENT_KEY=${cfg.clientKey}`)
   if (cfg.writes) env.push('JARVIS_ALLOW_WRITES=1')
   return [
     ...(cfg.distro ? ['-d', cfg.distro] : []),
@@ -75,15 +84,47 @@ function wslArgs(cfg) {
   ]
 }
 
-function createBridgeSupervisor({ config, log, bridgeLog, onStatus = () => {}, spawnImpl = spawn }) {
-  const cfg = { mode: 'external', url: 'http://127.0.0.1:8787', ...config }
+/** The same list with the per-launch key masked, for main.log. */
+const loggable = (args) => args.map((a) => a.replace(/^(JARVIS_CLIENT_KEY=).+$/, '$1…'))
+
+/**
+ * The embedded backend's environment: only what Node and Windows need, and
+ * which AI to use. Built from scratch so that nothing in the app's own
+ * environment — an ANTHROPIC_API_KEY on a developer's machine, say — leaks
+ * into it. Credentials go over the process port (see start()).
+ */
+function embeddedEnv(cfg, env = process.env) {
+  const keep = ['SystemRoot', 'SYSTEMROOT', 'windir', 'TEMP', 'TMP', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH', 'APPDATA', 'LOCALAPPDATA', 'PATH', 'Path', 'HOME', 'LANG']
+  const out = {}
+  for (const k of keep) if (env[k] !== undefined) out[k] = env[k]
+  Object.assign(out, {
+    NODE_ENV: 'production',
+    JARVIS_BRIDGE_HOST: '127.0.0.1',
+    JARVIS_BRIDGE_PORT: new URL(cfg.url).port || '8787',
+    JARVIS_AI_PROVIDER: cfg.ai?.provider || 'anthropic',
+  })
+  if (cfg.ai?.baseUrl) out.JARVIS_AI_BASE_URL = cfg.ai.baseUrl
+  if (cfg.ai?.model) out.JARVIS_MODEL = cfg.ai.model
+  return out
+}
+
+function createBridgeSupervisor({
+  config,
+  log,
+  bridgeLog,
+  onStatus = () => {},
+  spawnImpl = spawn,
+  forkImpl = null,
+  getSecrets = () => null,
+}) {
+  const cfg = { mode: 'embedded', url: 'http://127.0.0.1:8787', ...config }
   let child = null
   let stopping = false
   let restarts = 0
   let status = { state: 'idle', detail: '' }
 
-  const set = (state, detail = '') => {
-    status = { state, detail, mode: cfg.mode, url: cfg.url }
+  const set = (state, detail = '', ai = null) => {
+    status = { state, detail, mode: cfg.mode, url: cfg.url, ...(ai ? { ai } : {}) }
     log.info(`bridge: ${state}${detail ? ` — ${detail}` : ''}`)
     onStatus(status)
   }
@@ -98,13 +139,37 @@ function createBridgeSupervisor({ config, log, bridgeLog, onStatus = () => {}, s
     return null
   }
 
-  function launch() {
+  function spawnWsl() {
     const args = wslArgs(cfg)
-    log.info(`bridge: wsl.exe ${args.join(' ')}`)
-    const proc = spawnImpl('wsl.exe', args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
+    log.info(`bridge: wsl.exe ${loggable(args).join(' ')}`)
+    return spawnImpl('wsl.exe', args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
+  }
+
+  function forkEmbedded() {
+    log.info(`bridge: utility process ${cfg.modulePath} (AI: ${cfg.ai?.provider || 'anthropic'})`)
+    const proc = forkImpl(cfg.modulePath, [], {
+      serviceName: 'JARVIS backend',
+      stdio: 'pipe',
+      env: embeddedEnv(cfg),
+    })
+    // The bridge waits for this before it chooses its AI, so it goes first.
+    proc.once('spawn', () => {
+      let ai = null
+      try {
+        ai = getSecrets()
+      } catch (err) {
+        log.warn(`AI credential unavailable: ${err?.message ?? err}`)
+      }
+      proc.postMessage({ clientKey: cfg.clientKey || '', ai })
+    })
+    return proc
+  }
+
+  function launch() {
+    const proc = cfg.mode === 'embedded' ? forkEmbedded() : spawnWsl()
     child = proc
-    proc.stdout.on('data', (d) => bridgeLog.raw('info', d))
-    proc.stderr.on('data', (d) => bridgeLog.raw('warn', d))
+    proc.stdout?.on('data', (d) => bridgeLog.raw('info', d))
+    proc.stderr?.on('data', (d) => bridgeLog.raw('warn', d))
     // A spawn failure (wsl.exe missing) emits 'error' and never 'exit', so
     // both lead here, once.
     let gone = false
@@ -114,26 +179,39 @@ function createBridgeSupervisor({ config, log, bridgeLog, onStatus = () => {}, s
       if (child === proc) child = null
       bridgeLog.info(why)
       if (stopping) return
+      if (code === EXIT_PORT_IN_USE) {
+        set('failed', `port ${new URL(cfg.url).port || '8787'} is used by another program, so JARVIS's backend could not start; see bridge.log`)
+        return
+      }
       if (restarts < MAX_RESTARTS) {
         restarts++
         set('restarting', `exited with code ${code}; attempt ${restarts} of ${MAX_RESTARTS}`)
         setTimeout(() => {
-          if (!stopping) void startWsl()
+          if (!stopping) void startChild()
         }, 2000 * restarts)
       } else {
         set('failed', `exited with code ${code} and was restarted ${MAX_RESTARTS} times; see bridge.log`)
       }
     }
-    proc.on('error', (err) => ended(null, `could not run wsl.exe: ${err.message}`))
-    proc.on('exit', (code, signal) => ended(code, `bridge process exited (code ${code}, signal ${signal})`))
+    proc.on('error', (err) =>
+      ended(null, cfg.mode === 'embedded' ? `backend process failed: ${err?.message ?? err}` : `could not run wsl.exe: ${err.message}`),
+    )
+    proc.on('exit', (code, signal) => ended(code, `bridge process exited (code ${code}${signal ? `, signal ${signal}` : ''})`))
   }
 
-  async function startWsl() {
-    // Quit may have been asked for while we were probing or backing off.
-    if (stopping) return status
+  const describe = (h) => {
+    const where = cfg.mode === 'embedded' ? 'started inside the app' : 'started in WSL'
+    const ai = h.ai && !h.ai.ready ? `; AI not available (${h.ai.code})` : ''
+    return `${where}${h.stt ? ', ElevenLabs speech available' : ''}${ai}`
+  }
+
+  async function startChild() {
+    // Quit may have been asked for while we were probing or backing off; and
+    // a restart timer from before a stop must not add a second backend.
+    if (stopping || child) return status
     launch()
     const h = await waitHealthy(Date.now() + START_TIMEOUT_MS)
-    if (h) set('running', `started in WSL${h.stt ? ', ElevenLabs speech available' : ''}`)
+    if (h) set('running', describe(h), h.ai ?? null)
     else if (!stopping && child) set('failed', 'started but never answered /health; see bridge.log')
     return status
   }
@@ -142,23 +220,43 @@ function createBridgeSupervisor({ config, log, bridgeLog, onStatus = () => {}, s
     status: () => status,
 
     async start() {
+      // Started again after stop(): Always Ready releases the backend with the
+      // window and brings it back with the next one.
+      if (child) return status
+      stopping = false
+      restarts = 0
       set('checking', cfg.url)
       const h = await probe(cfg.url)
       if (stopping) return status
       if (h?.ok) {
-        set('running', 'already running; reusing it')
+        // Already answering: a developer's own `npm start`, or another copy.
+        // Never a second one on the same port. A keyed one belongs to another
+        // launch and would refuse this window's key, so it is not reusable.
+        if (h.keyed) {
+          set('failed', 'another JARVIS backend is already running on this port; close the other JARVIS and start again')
+          return status
+        }
+        set('running', 'already running; reusing it', h.ai ?? null)
         return status
       }
-      if (cfg.mode !== 'wsl') {
+      if (cfg.mode === 'external') {
         set('unreachable', `nothing answered at ${cfg.url}`)
         return status
+      }
+      if (cfg.mode === 'embedded') {
+        if (!forkImpl || !cfg.modulePath) {
+          set('failed', 'this build has no embedded backend')
+          return status
+        }
+        set('starting', 'inside the app')
+        return startChild()
       }
       if (!cfg.repo || !cfg.node) {
         set('failed', 'wsl mode needs "repo" and "node" in the desktop config')
         return status
       }
       set('starting', `in WSL${cfg.distro ? ` (${cfg.distro})` : ''}`)
-      return startWsl()
+      return startChild()
     },
 
     /** Stop the bridge if we started it. Resolves once it has gone. */
@@ -182,15 +280,16 @@ function createBridgeSupervisor({ config, log, bridgeLog, onStatus = () => {}, s
         })
         // Closing stdin is the polite stop: the bridge sees end-of-input and
         // exits on its own, inside WSL, which a kill of wsl.exe does not
-        // reliably reach.
+        // reliably reach. A utility process has no stdin and is simply ended.
         try {
-          proc.stdin.end()
+          if (proc.stdin) proc.stdin.end()
+          else proc.kill()
         } catch {
-          /* pipe already closed */
+          /* already closed */
         }
       })
     },
   }
 }
 
-module.exports = { createBridgeSupervisor, probe, wslArgs }
+module.exports = { createBridgeSupervisor, probe, wslArgs, embeddedEnv, EXIT_PORT_IN_USE }
