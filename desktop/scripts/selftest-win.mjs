@@ -5,6 +5,7 @@
  *   npm run desktop:selftest            # after desktop:install-dev
  *   npm run desktop:selftest -- --exe='C:\path\to\JARVIS.exe'
  *   npm run desktop:selftest -- --stt-device=wasm   # force the CPU backend
+ *   npm run desktop:selftest -- --stt-model=onnx-community/whisper-tiny.en   # compare models
  *
  * Synthesises a few test phrases with the Windows speech synthesiser (SAPI)
  * first, so on-device transcription is tested on real audio with known words
@@ -22,6 +23,12 @@ const PHRASES = [
   'The engine misfires at idle and the check engine light is flashing.',
   // Fifth (jarvis_t4.wav): the garage sentence, handed to the command parser (selftest.cjs).
   'Add James Wilson, phone 07700 900123, number plate GK53 UJL.',
+  // Registrations read out the ways people say them (jarvis_t5..t9).
+  'Add number plate GK53 UJL.',
+  "James Wilson's car registration is GK53 UJL.",
+  'Add James Wilson, phone 07700 900123, registration G K five three U J L.',
+  'His number plate is G K fifty three U J L.',
+  'Add reg Y R 6 4 O P K.',
 ]
 
 const ps = (script) =>
@@ -59,7 +66,8 @@ console.log(`running ${exe} --self-test (a window opens for up to a few minutes 
 const t0 = Date.now()
 try {
   const device = process.argv.find((a) => a.startsWith('--stt-device='))
-  const extra = device ? [`--self-test-stt-device=${device.slice(13)}`] : []
+  const model = process.argv.find((a) => a.startsWith('--stt-model='))
+  const extra = [...(device ? [`--self-test-stt-device=${device.slice(13)}`] : []), ...(model ? [`--self-test-stt-model=${model.slice(12)}`] : [])]
   execFileSync(toWsl(exe), [`--self-test=${reportWin}`, `--self-test-audio=${workWin}`, ...extra], {
     stdio: 'inherit',
     timeout: 10 * 60 * 1000,

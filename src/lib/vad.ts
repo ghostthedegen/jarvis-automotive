@@ -36,6 +36,9 @@ export type VadHandlers = {
   onLevel: (v: number) => void
   /** Capture is impossible — no microphone, or no MediaRecorder support. */
   onError: (message: string) => void
+  /** The microphone went away mid-session (unplugged, driver reset). The
+   *  detector has stopped itself; a new one may be started. */
+  onLost?: () => void
 }
 
 export type Vad = {
@@ -82,6 +85,15 @@ const START_MS = 110
 const SILENCE_MS = 650
 /** Nobody speaks one segment for this long; cut it and transcribe what we have. */
 const MAX_MS = 20000
+
+/**
+ * How often the signal is measured. A timer, not requestAnimationFrame: frames
+ * stop when the window is hidden, minimised or covered, and so did hearing —
+ * the window "behind another one" the desktop app keeps listening in (its
+ * backgroundThrottling is off, so the timer keeps time there). One analyser
+ * window (1024 samples) is ~21ms, so nothing is skipped between ticks.
+ */
+const TICK_MS = 20
 
 /** The floor adapts slowly upward (a fan spinning up) and quickly downward (a
  *  door closing), so it settles to genuine ambient noise without chasing speech. */
@@ -147,7 +159,8 @@ export async function startVad(h: VadHandlers): Promise<Vad> {
   let speaking = false
   let speechStartedAt = 0
   let lastLoud = 0
-  let raf = 0
+  let timer: ReturnType<typeof setInterval> | null = null
+  const track = stream.getAudioTracks()[0]
 
   const rms = (): number => {
     analyser.getFloatTimeDomainData(buf)
@@ -205,9 +218,31 @@ export async function startVad(h: VadHandlers): Promise<Vad> {
     }
   }
 
+  const halt = () => {
+    stopped = true
+    if (timer) clearInterval(timer)
+    timer = null
+    discardRecorder()
+    try {
+      source.disconnect()
+      void ctx.close()
+    } catch {
+      /* noop */
+    }
+  }
+
   const tick = () => {
     if (stopped) return
-    raf = requestAnimationFrame(tick)
+    // The device went away. Nothing more will ever arrive on this stream.
+    if (track && track.readyState === 'ended') {
+      halt()
+      if (h.onLost) h.onLost()
+      else h.onError('The microphone was disconnected.')
+      return
+    }
+    // A context created without a click (a window opened by voice) can start
+    // suspended, and a suspended one reads as silence.
+    if (ctx.state === 'suspended') void ctx.resume()
 
     const energy = rms()
     smoothEnergy += (energy - smoothEnergy) * 0.5
@@ -255,20 +290,11 @@ export async function startVad(h: VadHandlers): Promise<Vad> {
     }
   }
 
+  timer = setInterval(tick, TICK_MS)
   tick()
 
   return {
-    stop: () => {
-      stopped = true
-      cancelAnimationFrame(raf)
-      discardRecorder()
-      try {
-        source.disconnect()
-        void ctx.close()
-      } catch {
-        /* noop */
-      }
-    },
+    stop: halt,
     setGuard: (on) => {
       guard = on
     },

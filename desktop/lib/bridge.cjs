@@ -206,8 +206,9 @@ function createBridgeSupervisor({
   }
 
   async function startChild() {
-    // Quit may have been asked for while we were probing or backing off.
-    if (stopping) return status
+    // Quit may have been asked for while we were probing or backing off; and
+    // a restart timer from before a stop must not add a second backend.
+    if (stopping || child) return status
     launch()
     const h = await waitHealthy(Date.now() + START_TIMEOUT_MS)
     if (h) set('running', describe(h), h.ai ?? null)
@@ -219,6 +220,11 @@ function createBridgeSupervisor({
     status: () => status,
 
     async start() {
+      // Started again after stop(): Always Ready releases the backend with the
+      // window and brings it back with the next one.
+      if (child) return status
+      stopping = false
+      restarts = 0
       set('checking', cfg.url)
       const h = await probe(cfg.url)
       if (stopping) return status

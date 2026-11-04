@@ -188,6 +188,156 @@ every segment heard on standby is billed — a busy workshop could send hours a
 day. Keep wake-word detection local and send only post-wake speech to the
 cloud if you switch to one.
 
+## Window, Exit and the Claude AI status
+
+- **Full screen.** JARVIS opens full screen however it is started: the desktop
+  shortcut, the tray, or "Hey Jarvis". Coming back from the tray is full screen
+  again. **F11** switches between full screen and a window. It is not kiosk
+  mode: Alt+Tab, the Windows key and the taskbar still work.
+- **Exit JARVIS** (the power button at the top right, once powered up) quits
+  completely: the window, the AI backend and the Always Ready listener all
+  stop, and the microphone is released, so "Hey Jarvis" cannot reopen it until
+  JARVIS is started again. If anything is unsaved, it asks first and names it.
+  - **Close the window (✕) instead** to keep JARVIS in the tray, still
+    listening for "Hey Jarvis" when Always Ready is on.
+  - The tray menu's **Quit Completely** does the same as Exit.
+- **The "Claude AI" status** reports two separate things: whether the AI
+  backend is connected, and whether Claude can answer through it (the
+  backend's `/health` `ai`). It reads:
+  - **Online**: the backend is connected and Claude is set up.
+  - **Not configured**: the backend is connected but there is no API key.
+  - **Backend offline**: the backend is not reachable.
+  - **Connecting**: the backend is still starting.
+- **Settings → Claude AI** (desktop app only):
+  - shows the backend state, the Claude provider and whether a key is stored;
+  - takes an Anthropic API key, encrypted with Windows DPAPI for this user,
+    never shown again and never logged;
+  - **Test Connection** lists the models the key may use (`GET /v1/models`).
+    That checks the key, the network and the service without asking Claude
+    anything, so it is not billed.
+
+  The development build (`JARVIS (Dev)`) answers with this PC's Claude Code
+  login and needs no key. A stored key is what the standalone installer uses.
+
+Why it said "Claude AI: Offline": the page dialled the backend once when it
+powered up. A power-up by voice is instant, while the WSL backend takes 2–3 s
+to start, so the first dial was refused and nothing retried. Claude was
+answering throughout. The page now keeps dialling for up to 30 s while the app
+starts the backend, and updates the status the moment it connects.
+
+## Always Ready ("Hey Jarvis" with the window closed)
+
+Optional, **off until turned on** (tray icon → Settings…, or the settings
+window it opens). With it on:
+
+- Closing the window leaves JARVIS in the notification area. The window, the
+  interface and the AI backend are closed and their memory is given back; only
+  a small listener keeps running.
+- Saying **"Hey Jarvis"** or **"Hi Jarvis"** opens JARVIS, which plays its
+  ignition sequence and answers "Yes, sir?". If the window is already open, the
+  window is brought forward and its own voice interface starts listening. A
+  second window is never opened. **"Jarvis" on its own never wakes it.**
+- The tray menu shows the listening status and has **Open JARVIS**,
+  **Stop/Start Listening**, **Settings…** and **Quit Completely**. Quit Completely
+  ends the listener and backend and releases the microphone.
+- **Start with Windows** is a separate setting, also off by default. It adds a
+  per-user sign-in entry (`HKCU\…\Run`, no administrator rights) that starts
+  `JARVIS.exe --background`: tray only, with no window and no backend until a
+  wake.
+
+### How it works
+
+| Piece | What it does |
+|---|---|
+| `desktop/wake/JarvisWake.cs` → `resources/wake/JarvisWake.exe` | The listener: a 25 KB .NET Framework 4.8 program compiled at pack time with the `csc.exe` that ships with Windows. It uses **Windows' own on-device speech recogniser** (`Windows.Media.SpeechRecognition`, the OneCore engine) with a fixed list of phrases: the two wake phrases plus decoys such as "Jarvis", "Okay Jarvis", "Hey Travis" and "Hey Charlie". It falls back to the older SAPI desktop recogniser. It prints one JSON line per event and nothing else. |
+| `desktop/lib/wake.cjs` | `createWakeListener`: runs exactly one listener and parses its lines. It acts only on "hey jarvis" or "hi jarvis", with a 4-second cooldown. It restarts a crashed listener with backoff and gives up after 6 crashes in 10 minutes. It pauses while the PC is locked or asleep, and the listener releases the microphone during a pause. |
+| `desktop/main.cjs` | Tray, close-to-tray, single instance, `openWindow` (never a second window), sign-in start, and Quit Completely. |
+| `desktop/always-ready.*` | The small settings window: status, the two switches, the privacy note, and a button for Windows' microphone settings. |
+| `src/App.tsx` (`jarvis:wake`) | The page's side: from the ignition screen it powers up and then answers; from standby it answers at once. |
+
+A wake is accepted only when all of these hold:
+- the recogniser matched a wake phrase rather than a decoy;
+- its confidence clears the threshold (OneCore 0.05 raw; SAPI 0.70, with each word at least 0.40);
+- the phrase took no longer than 1.5 s (a sentence forced onto the phrase takes longer);
+- the last wake was over 4 s ago.
+
+**Windows behaviour the listener works around (measured here):** when another
+program opens the microphone for voice or calls (JARVIS's own window does, and
+Teams or Zoom would), Windows silently stops the audio stream of a recogniser
+that was already listening and never restarts it. The listener watches its
+capture stream in Windows' audio sessions. That stream runs in Windows'
+`SpeechRuntime.exe` for OneCore, or in `JarvisWake.exe` for SAPI. When the
+stream stops, the listener rebuilds itself, usually within 3–6 s.
+
+### Privacy and security
+
+- Audio is analysed in memory by Windows and dropped. Nothing is recorded,
+  written or uploaded, and no audio goes to Claude because Always Ready is on.
+  Only the wake phrases themselves are ever reported: other speech is not
+  logged, not even as text.
+- The recogniser is the on-device one. This PC has never accepted Windows'
+  *online* speech recognition, and wake detection still works, so nothing is
+  sent to Microsoft either.
+- The listener respects **Settings → Privacy → Microphone**. If desktop apps
+  are refused the microphone, it stops, says so in the tray and settings, and
+  starts again by itself when access is allowed.
+- Both processes run as the signed-in user (`asInvoker`, no elevation). Neither
+  opens a network port. The listener's only channel is its stdin/stdout pipe
+  to JARVIS, and it exits when that closes, so it can never outlive JARVIS.
+
+### Measured on this PC (Windows 11, Realtek microphone array)
+
+All voices are Windows text-to-speech voices, played through the laptop's own
+speakers into its own microphone. That is a floor, not a verdict: a real
+person in a real workshop will differ. Re-measure with the scripts below.
+
+| Test | Result |
+|---|---|
+| Live microphone, 149 clips, OneCore as shipped (`wake-live-win.mjs` method) | **37/45** wake phrases (82%); **0/15** "Jarvis" alone; **1/39** sound-alikes ("Hi Charlie…" heard as "Hi Jarvis"); **0/50** ordinary sentences |
+| Same clips, SAPI as shipped (the fallback) | 17/45 wake phrases (38%); 1/15, 0/39, 0/50 false |
+| SAPI, file-based corpus of 522 clips (`wake-accuracy-win.mjs`) | clean audio: 115/135, 0 false out of 387; workshop noise at 10 dB SNR: 75/135, 7 false out of 387 |
+| Packaged app end to end (`always-ready-test-win.mjs`, 29 Oct 2026) | **60/60 checks**: off by default; wake from the tray, with the window open and after a sign-in start; one window, one JARVIS, one listener; no wake from "Jarvis" alone or 20 workshop sentences; Stop/Start Listening; privacy switch refused and restored; listener killed and restarted; Quit Completely releases the microphone and port 8787; JARVIS killed leaves no orphan. Inside the app, wakes needed 1–3 attempts (two runs: at least 7 of 14 clips heard; a second clip inside the cooldown is ignored by design) |
+| Idle in the tray, 60 s | JARVIS + listener: **0.06–0.07% of the 12-thread machine** (under 1% of one core), 390–430 MB working set. The listener: 0.5% of one core, 42–44 MB. Windows' `SpeechRuntime.exe`, which does the recognising: a further 0.7% of one core, 51 MB. |
+| Window open (interface starting) | about 20% of the machine, ~830 MB (unchanged from before; the listener adds 2% of one core) |
+
+### Commands
+
+```bash
+npm run desktop:always-ready-test   # packaged app, end to end (plays audio, ~15 min;
+                                    # temporarily flips the microphone privacy switch
+                                    # and the sign-in entry, restoring both)
+npm run desktop:wake-accuracy       # file-based accuracy corpus (SAPI)
+node desktop/scripts/wake-live-win.mjs   # through the real speakers and microphone
+```
+
+### Licensing and alternatives (checked October 2026)
+
+| Engine | Cost | Licence | Why not (or why) |
+|---|---|---|---|
+| **Windows on-device recogniser (OneCore) + SAPI** (shipped) | free | part of Windows; no extra licence, no key | offline, nothing to download, 25 KB to ship |
+| openWakeWord | free | code Apache-2.0, but the pretrained **`hey_jarvis` model is CC BY-NC-SA 4.0 (non-commercial)** | not usable in a commercial product without training our own model |
+| sherpa-onnx keyword spotting | free | code Apache-2.0; the GigaSpeech-trained model's licence is unclear | needs a licence check and ~20 MB of native runtime and model |
+| Picovoice Porcupine | free tier reportedly ended 30 June 2026; paid via sales | proprietary, needs an AccessKey | needs paid credentials, which this feature must not require without approval |
+
+### Limits
+
+- **Accuracy against noise is the weak point.** On this microphone about 4 in 5
+  clean wake phrases are caught, so people will sometimes need to say it again.
+  In loud workshop noise it will miss more often. A trained wake-word model
+  would do better, but every option is either non-commercial or paid (see the
+  table above).
+- Measured with synthetic voices through the laptop's speakers, not with real
+  people or accents.
+- It needs an English (en-GB or en-US) speech recogniser in Windows. Without
+  one, the tray says "unavailable".
+- Lock and sleep pausing is covered by unit tests and wired to Electron's
+  `powerMonitor`, but has not been exercised by locking this PC during a test.
+- Windows may refuse to bring a window to the foreground when another app has
+  focus. JARVIS briefly sets itself always-on-top to get round this, and the
+  window and its sound appear either way.
+- `JarvisWake.exe` is not code-signed (nor is JARVIS.exe), so SmartScreen and
+  some antivirus tools may question it.
+
 ## The production backend (what makes the installer standalone)
 
 The development build's brain is `bridge/server.mjs` on the **Claude Agent SDK

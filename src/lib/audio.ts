@@ -25,6 +25,17 @@ export class MicReleasedError extends Error {
 }
 
 export function getMic(): Promise<MediaStream> {
+  // A stream whose microphone has gone — unplugged, its driver reset after
+  // sleep, Windows switching device — never says so again. Handing it back
+  // kept the voice loop listening to silence for good; ask for a fresh one.
+  if (stream && !stream.getAudioTracks().some((t) => t.readyState === 'live')) {
+    for (const t of stream.getTracks()) t.stop()
+    stream = null
+    void ctx?.close().catch(() => {})
+    ctx = null
+    analyser = null
+    buf = null
+  }
   if (stream) return Promise.resolve(stream)
   if (pending) return pending
   const gen = generation
@@ -81,6 +92,11 @@ export function releaseMic(): void {
   ctx = null
   analyser = null
   buf = null
+}
+
+/** The open microphone's name as Windows reports it, '' when none is open. */
+export function micDevice(): string {
+  return stream?.getAudioTracks().find((t) => t.readyState === 'live')?.label ?? ''
 }
 
 /** 0..1 loudness. Returns 0 before the analyser is up. */

@@ -12,13 +12,15 @@
  * <dir> may hold jarvis_t0.wav ... jarvis_t9.wav (16-bit PCM); each is run
  * through the local transcriber exactly as a recorded segment would be.
  * --self-test-stt-device=webgpu|wasm forces the inference backend.
+ * --self-test-stt-model=<model> transcribes the clips with another on-device
+ *   model (one of config.ts's LOCAL_STT_MODEL choices), to compare them.
  */
 
 const fs = require('node:fs')
 const path = require('node:path')
 
 /** Runs in the page. Must be self-contained: it is serialised as a string. */
-async function inPage(clips, bridgeUrl, sttDevice, askText) {
+async function inPage(clips, bridgeUrl, sttDevice, askText, sttModel) {
   const r = {}
   const step = async (name, fn, ms = 20000) => {
     const t0 = performance.now()
@@ -206,7 +208,7 @@ async function inPage(clips, bridgeUrl, sttDevice, askText) {
   await step('localStt', async () => {
     const stt = window.__jarvisStt
     if (!stt) return { error: 'window.__jarvisStt missing' }
-    stt.warm(sttDevice || undefined)
+    stt.warm(sttDevice || undefined, sttModel || undefined)
     const out = []
     for (const c of clips) {
       const bytes = Uint8Array.from(atob(c.b64), (ch) => ch.charCodeAt(0))
@@ -546,7 +548,7 @@ function clipsFrom(dir) {
     .map((f) => ({ name: f, b64: fs.readFileSync(path.join(dir, f)).toString('base64') }))
 }
 
-async function runSelfTest({ win, out, audioDir, sttDevice, askText, bridgeUrl, garage, extra, log }) {
+async function runSelfTest({ win, out, audioDir, sttDevice, sttModel, askText, bridgeUrl, garage, extra, log }) {
   const started = Date.now()
   let report
   try {
@@ -602,7 +604,7 @@ async function runSelfTest({ win, out, audioDir, sttDevice, askText, bridgeUrl, 
 
     const clips = clipsFrom(audioDir)
     const page = await win.webContents.executeJavaScript(
-      `(${inPage.toString()})(${JSON.stringify(clips)}, ${JSON.stringify(bridgeUrl)}, ${JSON.stringify(sttDevice || '')}, ${JSON.stringify(askText || '')})`,
+      `(${inPage.toString()})(${JSON.stringify(clips)}, ${JSON.stringify(bridgeUrl)}, ${JSON.stringify(sttDevice || '')}, ${JSON.stringify(askText || '')}, ${JSON.stringify(sttModel || '')})`,
       true,
     )
 

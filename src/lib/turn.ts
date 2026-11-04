@@ -1,3 +1,5 @@
+import { platePartial } from './garage/plate'
+
 /**
  * Deciding when the user has finished speaking.
  *
@@ -103,10 +105,17 @@ export function normaliseSettings(raw: unknown): EndpointSettings {
  */
 const NAME = String.raw`(?:jarvis|jarvys|jervis|travis|jarviss|java['’]s|jarv)\b(?!['’]s)`
 
+/**
+ * How the on-device recogniser most often writes "Jarvis" after "Hi", measured
+ * through the real microphone: "Hi job is". Only ever taken straight after the
+ * greeting — "the job is done" must never wake him.
+ */
+const MISHEARD = String.raw`job[\s-]?is\b`
+
 export function wakePattern(allowBareName: boolean): RegExp {
   return allowBareName
-    ? new RegExp(String.raw`\b(?:hey|hi)?[\s,.!-]*${NAME}`, 'i')
-    : new RegExp(String.raw`\b(?:hey|hi)\b[\s,.!-]*${NAME}`, 'i')
+    ? new RegExp(String.raw`\b(?:hey|hi)?[\s,.!-]*${NAME}|\b(?:hey|hi)\b[\s,.!-]*${MISHEARD}`, 'i')
+    : new RegExp(String.raw`\b(?:hey|hi)\b[\s,.!-]*(?:${NAME}|${MISHEARD})`, 'i')
 }
 
 export const WAKE = wakePattern(false)
@@ -182,6 +191,13 @@ const CONTINUES =
 const TRAILS = /(?:[,;:–—-]|\.\.\.|…)$/
 
 /**
+ * "…number plate", "…registration is G K five three": a plate still being
+ * read out. People read plates slowly, a group or a letter at a time, and a
+ * pause between "GK53" and "UJL" used to send half a registration.
+ */
+const PLATE_TAIL = /\b(?:(?:number|licen[cs]e)\s+plate|numberplate|plate|registration(?:\s+number)?|reg(?:\s+number)?)(?:\s+(?:is|of))?\s*([^.?!]*)\.?$/i
+
+/**
  * Does this read as a complete request?
  *
  * Note what is *not* here any more: a trailing full stop or question mark used
@@ -196,6 +212,8 @@ export function looksUnfinished(text: string): boolean {
   const t = text.trim()
   if (!t) return true
   if (TRAILS.test(t)) return true
+  const plate = PLATE_TAIL.exec(t)
+  if (plate && platePartial(plate[1])) return true
   const words = t.split(/\s+/).filter(Boolean)
   const last = words[words.length - 1].replace(/[.!?,;:"'”’)]+$/, '')
   if (CONTINUES.test(last)) return true

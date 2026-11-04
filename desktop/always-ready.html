@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'" />
+<title>JARVIS — Always Ready</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 22px 24px 20px;
+    background: radial-gradient(ellipse at 50% 0%, #06263a 0%, #01060c 70%);
+    color: #cfe9f5;
+    font: 14px/1.45 "Segoe UI", system-ui, sans-serif;
+    user-select: none;
+  }
+  h1 {
+    margin: 0 0 4px;
+    font-size: 15px;
+    font-weight: 600;
+    letter-spacing: 0.32em;
+    color: #4fd3ff;
+  }
+  .sub { margin: 0 0 18px; color: #7fa7b8; font-size: 12.5px; }
+  .status {
+    display: flex; gap: 10px; align-items: center;
+    padding: 10px 12px; margin-bottom: 18px;
+    border: 1px solid #12425a; border-radius: 8px; background: #031421;
+  }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: #3b5563; flex: none; }
+  .dot.on { background: #35e08a; box-shadow: 0 0 8px #35e08a; }
+  .dot.warn { background: #ffb347; }
+  .row {
+    display: flex; gap: 14px; align-items: flex-start;
+    padding: 12px 0; border-top: 1px solid #0d2f40;
+  }
+  .row label { flex: 1; cursor: pointer; }
+  .row b { display: block; color: #e6f6fc; font-weight: 600; margin-bottom: 2px; }
+  .row span { color: #8fb3c2; font-size: 12.5px; }
+  input[type=checkbox] { width: 18px; height: 18px; margin-top: 2px; accent-color: #26b8ef; cursor: pointer; }
+  input:disabled + label { opacity: 0.5; cursor: default; }
+  .privacy { margin: 14px 0 0; color: #7fa7b8; font-size: 12px; }
+  button {
+    margin-top: 10px; padding: 6px 12px; border-radius: 6px;
+    border: 1px solid #1d5f7f; background: #052033; color: #bfe8f8; font: inherit; font-size: 12.5px; cursor: pointer;
+  }
+  button:hover { background: #08304a; }
+  .error { color: #ff8a7a; font-size: 12.5px; min-height: 1em; margin-top: 8px; }
+</style>
+</head>
+<body>
+  <h1>ALWAYS READY</h1>
+  <p class="sub">Open JARVIS by saying “Hey Jarvis” or “Hi Jarvis”, even with the window closed.</p>
+
+  <div class="status"><span class="dot" id="dot"></span><span id="status">…</span></div>
+
+  <div class="row">
+    <input type="checkbox" id="enabled" />
+    <label for="enabled">
+      <b>Always Ready</b>
+      <span>Closing the window keeps JARVIS in the system tray, listening for its name. Right-click the tray icon to stop listening or quit completely.</span>
+    </label>
+  </div>
+  <div class="row">
+    <input type="checkbox" id="startWithWindows" />
+    <label for="startWithWindows">
+      <b>Start with Windows</b>
+      <span>Start JARVIS when you sign in to Windows — in the tray, if Always Ready is on.</span>
+    </label>
+  </div>
+
+  <p class="privacy">
+    Listening happens on this PC, with Windows’ own speech recognition. No sound is recorded, saved or sent anywhere,
+    and nothing reaches the AI until JARVIS is open and you ask it something. Windows shows its microphone icon in the
+    taskbar while JARVIS is listening.
+  </p>
+  <button id="mic" hidden>Open Windows microphone settings</button>
+  <div class="error" id="error"></div>
+
+  <script src="always-ready.js"></script>
+</body>
+</html>

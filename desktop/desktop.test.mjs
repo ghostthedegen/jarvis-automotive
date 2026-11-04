@@ -302,6 +302,32 @@ test('embedded: quitting ends the backend the app started', async () => {
   assert.equal(exited, true)
 })
 
+test('embedded: stopped with the window, started again with the next one (Always Ready), never two at once', async () => {
+  const procs = []
+  const sup = bridge.createBridgeSupervisor({
+    config: embedded,
+    log: quiet,
+    bridgeLog: quiet,
+    forkImpl: () => {
+      const p = fakeUtility()
+      procs.push(p)
+      return p
+    },
+  })
+  const first = sup.start()
+  await new Promise((r) => setTimeout(r, 50))
+  // A second start while the first backend is alive adds nothing.
+  await sup.start()
+  assert.equal(procs.length, 1)
+  await sup.stop()
+  await first
+  const second = sup.start()
+  await new Promise((r) => setTimeout(r, 50))
+  assert.equal(procs.length, 2)
+  await sup.stop()
+  await second
+})
+
 // -- the credential store, with a fake safeStorage ---------------------------
 
 import credentials from './lib/credentials.cjs'
@@ -384,4 +410,69 @@ test("a backend keyed to another launch is not reused: this window's key would b
   } finally {
     other.close()
   }
+})
+
+test('credentials: Settings sees only the kind, never the value; a key can be removed', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'jarvis-cred-'))
+  const store = credentials.createCredentialStore({ dir, safeStorage: fakeSafe(), log: quiet })
+  assert.deepEqual(store.info(), { stored: false, kind: null, encryption: true })
+  store.save({ kind: 'apiKey', value: 'sk-ant-api03-abcdefghijklmnopqrstuvwxyz' })
+  const info = store.info()
+  assert.deepEqual(info, { stored: true, kind: 'apiKey', encryption: true })
+  assert.doesNotMatch(JSON.stringify(info), /sk-ant/)
+  assert.equal(store.clear(), true)
+  assert.equal(store.load(), null)
+  assert.equal(store.clear(), true)
+})
+
+// -- Settings → Claude AI (lib/ai-setup.cjs) ----------------------------------
+
+import aiSetup from './lib/ai-setup.cjs'
+
+const KEY = 'sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123'
+
+test('claude ai: only an Anthropic API key is accepted, tidied of the spaces a paste brings', () => {
+  assert.equal(aiSetup.normaliseApiKey(`  ${KEY}\n`), KEY)
+  for (const bad of ['', 'sk-ant-short', 'sk-proj-abcdefghijklmnopqrstuvwxyz0123', `${KEY} extra`, null, 42]) {
+    assert.equal(aiSetup.normaliseApiKey(bad), null)
+  }
+})
+
+test('claude ai: Test Connection lists models (not billed) and never puts the key in what it says', async () => {
+  const seen = []
+  const fetchImpl = (status) => async (url, opts) => {
+    seen.push({ url, opts })
+    if (status === 'down') throw new TypeError('fetch failed')
+    return { ok: status === 200, status }
+  }
+  const credential = { kind: 'apiKey', value: KEY }
+
+  const ok = await aiSetup.testCredential({ credential, fetchImpl: fetchImpl(200) })
+  assert.equal(ok.ok, true)
+  assert.equal(seen[0].url, 'https://api.anthropic.com/v1/models?limit=1')
+  assert.equal(seen[0].opts.method, undefined) // a GET: nothing is asked of Claude
+  assert.equal(seen[0].opts.headers['x-api-key'], KEY)
+  assert.equal(seen[0].opts.redirect, 'error')
+
+  const results = [
+    ok,
+    await aiSetup.testCredential({ credential, fetchImpl: fetchImpl(401) }),
+    await aiSetup.testCredential({ credential, fetchImpl: fetchImpl(403) }),
+    await aiSetup.testCredential({ credential, fetchImpl: fetchImpl(503) }),
+    await aiSetup.testCredential({ credential, fetchImpl: fetchImpl('down') }),
+  ]
+  assert.deepEqual(
+    results.map((r) => r.code),
+    ['ok', 'unauthorized', 'forbidden', 'service', 'network'],
+  )
+  for (const r of results) assert.doesNotMatch(JSON.stringify(r), /sk-ant/)
+})
+
+test('claude ai: with no key it says "not configured" and sends nothing', async () => {
+  let sent = false
+  const r = await aiSetup.testCredential({ credential: null, fetchImpl: async () => ((sent = true), { ok: true, status: 200 }) })
+  assert.equal(r.ok, false)
+  assert.equal(r.code, 'not_configured')
+  assert.match(r.message, /not configured/)
+  assert.equal(sent, false)
 })

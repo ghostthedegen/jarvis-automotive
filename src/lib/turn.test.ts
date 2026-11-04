@@ -200,6 +200,11 @@ describe('looksUnfinished', () => {
     'What is the weather in.', // punctuated by the transcriber
     'look up the um',
     'hello there', // two words
+    // A registration still being read out.
+    'add James Wilson, phone 07700 900123, number plate',
+    'add number plate GK53',
+    'his registration is G K five three',
+    'add reg G K',
   ]) {
     test(`unfinished: "${t}"`, () => assert.equal(looksUnfinished(t), true))
   }
@@ -209,6 +214,9 @@ describe('looksUnfinished', () => {
     'stop',
     'never mind',
     'read me the last three fault codes',
+    'add James Wilson, phone 07700 900123, number plate GK53 UJL.',
+    'his registration is G K five three U J L',
+    'add reg BMW 320',
   ]) {
     test(`finished: "${t}"`, () => assert.equal(looksUnfinished(t), false))
   }
@@ -236,6 +244,14 @@ describe('normaliseSettings', () => {
 })
 
 describe('wake word', () => {
+  test('"Hi job is", as the on-device recogniser hears "Hi Jarvis", wakes only after the greeting', () => {
+    assert.equal(WAKE.test('Hi job is'), true)
+    assert.equal(afterWake("Hi job is James Wilson's car registration is BD51 SMR"), "James Wilson's car registration is BD51 SMR")
+    for (const t of ['the job is done', 'Hi, the job is done', 'that job is finished']) {
+      assert.equal(WAKE.test(t), false, t)
+      assert.equal(wakePattern(true).test(t), false, t)
+    }
+  })
   test('strips the name and keeps the command', () => {
     assert.equal(afterWake("Hey Jarvis, what's the weather"), "what's the weather")
     assert.equal(afterWake('hi travis open the camera'), 'open the camera')

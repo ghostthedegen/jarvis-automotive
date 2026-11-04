@@ -342,10 +342,19 @@ function loadVoiceMode(): boolean {
  */
 export type Link = 'connecting' | 'online' | 'offline'
 
+/**
+ * Whether Claude can answer, as the backend reports it (/health `ai`). A
+ * separate fact from `link`: the backend can be connected with no AI set up,
+ * and "Online" must not be shown for that.
+ */
+export type AiInfo = { provider: string; ready: boolean; code: string }
+
 type State = {
   phase: Phase
   link: Link
   setLink: (l: Link) => void
+  ai: AiInfo | null
+  setAi: (ai: AiInfo | null) => void
   followUpMs: number
   setFollowUpMs: (ms: number) => void
   responseMode: ResponseMode
@@ -378,6 +387,8 @@ type State = {
   turns: Turn[]
   activeTool: string | null
   error: string | null
+  /** Whether the microphone can actually hear, from the voice loop (voice.ts: MicStatus). Null before it starts. */
+  mic: { state: 'starting' | 'loading' | 'ready' | 'hearing' | 'transcribing' | 'error'; detail: string; device?: string } | null
   connected: string[]
   /** Name of the speech-synthesis voice in use, shown in the HUD. */
   voice: string
@@ -389,6 +400,9 @@ type State = {
   looking: string | null
   /** Transient status line during boot, e.g. the voice model download. */
   bootNote: string
+  /** The loading screen's bar: the share of the real start-up steps finished
+   *  (0-1), or null before any is under way — the bar is then indeterminate. */
+  bootProgress: number | null
   /** Cards currently on the display, newest last. */
   panels: Panel[]
   /** Blades currently open, newest last — which is also front-most. */
@@ -421,6 +435,7 @@ type State = {
   setGestures: (on: boolean) => void
   setLooking: (why: string | null) => void
   setBootNote: (n: string) => void
+  setBootProgress: (p: number | null) => void
   pushPanel: (p: Panel) => void
   clearPanels: () => void
   pushBlade: (b: Blade) => void
@@ -433,6 +448,7 @@ type State = {
   setCaption: (c: string) => void
   setActiveTool: (t: string | null) => void
   setError: (e: string | null) => void
+  setMic: (m: State['mic']) => void
   setConnected: (c: string[]) => void
   pushTurn: (t: Turn) => void
   /** Push an empty JARVIS turn with this id unless it is already there. */
@@ -455,6 +471,8 @@ export const useStore = create<State>((set) => ({
   phase: 'offline',
   link: 'connecting',
   setLink: (link) => set({ link }),
+  ai: null,
+  setAi: (ai) => set({ ai }),
   responseMode: loadResponseMode(),
   setResponseMode: (responseMode) => {
     try {
@@ -516,6 +534,7 @@ export const useStore = create<State>((set) => ({
   turns: [],
   activeTool: null,
   error: null,
+  mic: null,
   connected: [],
   voice: '',
   gestures: false,
@@ -525,6 +544,7 @@ export const useStore = create<State>((set) => ({
   focusedBlade: null,
   expandedBlade: null,
   bootNote: '',
+  bootProgress: null,
   ui: defaultUi(),
   voiceSettings: loadVoiceSettings(),
   visuals: {},
@@ -552,6 +572,7 @@ export const useStore = create<State>((set) => ({
   setGestures: (gestures) => set({ gestures }),
   setLooking: (looking) => set({ looking }),
   setBootNote: (bootNote) => set({ bootNote }),
+  setBootProgress: (bootProgress) => set({ bootProgress }),
   // Three is as many as fits around the reactor without crowding it. Sticky
   // panels are exempt from the cull — the tool description promises they stay
   // until replaced, and a plain slice(-3) silently evicted them the moment a
@@ -611,6 +632,7 @@ export const useStore = create<State>((set) => ({
   setCaption: (caption) => set({ caption }),
   setActiveTool: (activeTool) => set({ activeTool }),
   setError: (error) => set({ error }),
+  setMic: (mic) => set({ mic }),
   setConnected: (connected) => set({ connected }),
   pushTurn: (turn) => set((s) => ({ turns: [...s.turns.slice(-40), turn] })),
   ensureTurn: (id) =>

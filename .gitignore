@@ -54,3 +54,5 @@ desktop/lib/backend/
 
 # Copied out of node_modules by scripts/vendor.mjs — receipt OCR runtime and language data.
 public/tesseract/
+# Compiled at package time by desktop/scripts/build-wake.mjs.
+desktop/wake/bin/

@@ -80,6 +80,24 @@ function createCredentialStore({ dir, safeStorage, log }) {
       return true
     },
 
+    /** What is stored, for Settings: its kind only, never the value. */
+    info() {
+      const c = this.load()
+      return { stored: !!c, kind: c?.kind ?? null, encryption: available() }
+    },
+
+    /** Forget the stored credential. True when none is left. */
+    clear() {
+      try {
+        fs.rmSync(file, { force: true })
+      } catch (err) {
+        log.warn(`AI credential could not be removed (${err?.code ?? err?.name ?? 'error'})`)
+        return false
+      }
+      log.info('AI credential removed')
+      return true
+    },
+
     /**
      * Take a credential handed over in the environment, store it, and remove
      * it from this process's environment either way.

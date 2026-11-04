@@ -1,4 +1,5 @@
 import type { Action, CustomerRef, VehicleRef } from './types'
+import { isPlateMiss, isUkPlate, readPlate, type PlateRead } from './plate'
 
 /**
  * Garage requests recognised on this computer, before anything is sent to the
@@ -18,8 +19,18 @@ import type { Action, CustomerRef, VehicleRef } from './types'
 
 export type GarageTab = 'customers' | 'vehicles' | 'purchases' | 'activity'
 
+/** A registration that came from spoken words, or was corrected to fit the UK format: read back before saving. */
+export type PlateCheck = Pick<PlateRead, 'plate' | 'spoken' | 'corrections'> & {
+  /** Not safe to save on a plain "confirm": corrected, or spoken and not a standard UK plate. */
+  doubtful: boolean
+}
+
 export type GarageCommand =
-  | { kind: 'action'; action: Action }
+  | { kind: 'action'; action: Action; check?: PlateCheck }
+  /** A registration was said but could not be read safely: ask again, guess nothing. */
+  | { kind: 'clarify'; text: string }
+  /** "No, it's GK53 UJM" while a preview waits: the same change with this registration. */
+  | { kind: 'correct_plate'; registration: string; check?: PlateCheck }
   | { kind: 'confirm' }
   | { kind: 'cancel' }
   | { kind: 'open'; tab?: GarageTab }
@@ -58,9 +69,12 @@ function customerRef(text: string): CustomerRef | null {
 export function vehicleFrom(text: string): Record<string, string | number> | null {
   let t = text.trim().replace(/^(?:a|an|the)\s+/i, '')
   const out: Record<string, string | number> = {}
-  const reg = /(?:,?\s*(?:with\s+)?(?:registration|reg(?:istration)?\s*(?:number|no\.?)?|plate)\s+)([A-Z0-9]{1,4}\s?[A-Z0-9]{1,4})\s*$/i.exec(t)
+  const reg = new RegExp(String.raw`(?:^|,?\s+)(?:with\s+)?(?:(?:the|a|its)\s+)?${PLATE_WORD}(?:\s+is)?\s+(.+)$`, 'i').exec(t)
   if (reg) {
-    out.registration = reg[1].toUpperCase()
+    const plate = plateFrom(reg[1])
+    // "number plate" said, but what followed is no plate: not a make called "Number".
+    if (!plate) return null
+    out.registration = plate
     t = t.slice(0, reg.index).trim()
   }
   const vin = /,?\s*(?:with\s+)?vin\s+([A-HJ-NPR-Z0-9]{17})\s*$/i.exec(t)
@@ -76,7 +90,7 @@ export function vehicleFrom(text: string): Record<string, string | number> | nul
   t = t.replace(/\s+(?:vehicle|car|van)$/i, '').trim()
   if (!t && Object.keys(out).length) return out
   // A bare plate on its own.
-  if (!out.registration && /^[A-Z]{2}\d{2}\s?[A-Z]{3}$/i.test(t)) return { ...out, registration: t.toUpperCase() }
+  if (!out.registration && /^[A-Z]{2}\d{2}\s?[A-Z]{3}$/i.test(t)) return { ...out, registration: plateFrom(t) ?? t.toUpperCase() }
   if (!/^[\p{L}\d][\p{L}\d .-]{0,59}$/u.test(t)) return null
   const words = t.split(' ')
   if (words.length > 5) return null
@@ -88,7 +102,7 @@ export function vehicleFrom(text: string): Record<string, string | number> | nul
 function vehicleRef(text: string): VehicleRef | null {
   const t = text.trim().replace(/'s$/i, '')
   if (CURRENT_VEHICLE.test(t) || CURRENT_VEHICLE.test(`${t}'s`)) return { current: true }
-  const compact = t.replace(/^(?:vehicle|car|van|registration|reg)\s+/i, '')
+  const compact = t.replace(new RegExp(String.raw`^(?:vehicle|car|van|${PLATE_WORD})\s+`, 'i'), '')
   if (/^[A-Z0-9]{2,4}\s?[A-Z0-9]{1,4}$/i.test(compact) && /\d/.test(compact) && /[a-z]/i.test(compact)) {
     return { registration: compact.toUpperCase() }
   }
@@ -102,7 +116,8 @@ function details(rest: string): Record<string, string> | null {
   const out: Record<string, string> = {}
   let t = rest.trim()
   const parts = [
-    ['phone', /(?:phone(?: number)?|mobile(?: number)?|number|tel(?:ephone)?)\s*(?:is\s+|of\s+)?(\+?[\d ()-]{7,20})/i],
+    // "fono", "phono": how the on-device recogniser has written "phone".
+    ['phone', /(?:(?:phone|fono|phono)(?: number)?|mobile(?: number)?|number|tel(?:ephone)?)\s*(?:is\s+|of\s+)?(\+?[\d ()-]{7,20})/i],
     ['email', /(?:email(?: address)?)\s*(?:is\s+|of\s+)?([^\s,]+@[^\s,]+)/i],
     ['postcode', /(?:post ?code)\s*(?:is\s+|of\s+)?([A-Z]{1,2}\d[A-Z\d]?\s?\d[A-Z]{2})/i],
   ] as const
@@ -112,6 +127,13 @@ function details(rest: string): Record<string, string> | null {
       out[key] = m[1].trim()
       t = (t.slice(0, m.index) + t.slice(m.index + m[0].length)).trim()
     }
+  }
+  // A UK number said on its own, with no "phone" before it. Only a whole one,
+  // leading 0 or +44 included: a number missing its 0 is not completed here.
+  const bare = !out.phone && /(?:^|[\s,])((?:\+44\s?|0)\d(?:[ -]?\d){8,9})(?=[\s,]|$)/.exec(t)
+  if (bare) {
+    out.phone = bare[1].trim()
+    t = (t.slice(0, bare.index) + t.slice(bare.index + bare[0].length)).trim()
   }
   // Only joining words may be left over; anything else means we misread it.
   if (t.replace(/\b(?:with|and|a|an|the|his|her|their)\b|[,;]/gi, '').trim()) return null
@@ -131,26 +153,45 @@ function nameAndDetails(body: string): { name: string; extra: Record<string, str
 
 /**
  * A registration as typed or as speech-to-text wrote it: "GK53 UJL",
- * "gk53ujl", "GK53-UJL", or spelled out, "G K 5 3 U J L". Uppercased, two
- * groups kept as written and anything else joined up (the host spaces UK
- * plates the DVLA way). Null for anything that is not plainly a plate.
+ * "gk53ujl", "GK53-UJL", "G K 5 3 U J L", or spoken, "G K fifty three U J L"
+ * (plate.ts). UK plates come back spaced the DVLA way; any other plate keeps
+ * its two groups as written, or is joined up. Null for anything that is not
+ * plainly a plate, and for one that could be read more than one way.
  */
-export function plateFrom(text: string): string | null {
+export function plateFrom(text: string, { keyed = true } = {}): string | null {
+  const r = plateRead(text, { keyed })
+  return r && !isPlateMiss(r) ? r.plate : null
+}
+
+/** plateFrom, with how it was read: for the read-back, and for asking again. */
+function plateRead(text: string, { keyed = true } = {}) {
   const parts = text
     .trim()
     .replace(/^(?:is|was)\s+/i, '')
+    .replace(/[.!?]+$/, '')
     .split(/[\s-]+/)
     .filter(Boolean)
-  if (!parts.length || parts.length > 8) return null
-  // A plate's letter groups are at most three long; "Golf", "Focus" are words.
-  if (!parts.every((p) => /^[A-Z0-9]+$/i.test(p) && !/^[A-Z]{4,}$/i.test(p) && !/^\d{5,}$/.test(p))) return null
-  if (parts.length > 1 && /^(?:a|an|the|is|it)$/i.test(parts[0])) return null
-  const compact = parts.join('').toUpperCase()
-  if (!/^[A-Z0-9]{2,8}$/.test(compact) || !/[A-Z]/.test(compact) || !/\d/.test(compact)) return null
-  return parts.length === 2 ? `${parts[0]} ${parts[1]}`.toUpperCase() : compact
+  if (!parts.length || parts.length > 12) return null
+  // "a Golf 7", "the reservoir": an article in front of a word is not a letter.
+  if (parts.length > 1 && (/^(?:an|the|it)$/i.test(parts[0]) || (/^a$/i.test(parts[0]) && /^[a-z]{4,}$/i.test(parts[1])))) return null
+  const r = readPlate(parts.join(' '), { keyed })
+  if (!r || isPlateMiss(r)) return r
+  // A plate that is not UK-shaped, written as two groups, is kept as written.
+  if (!r.spoken && !/\s/.test(r.plate) && parts.length === 2 && parts.every((p) => /^[A-Z0-9]{1,4}$/i.test(p))) {
+    return { ...r, plate: `${parts[0]} ${parts[1]}`.toUpperCase() }
+  }
+  return r
 }
 
-const PLATE_WORD = String.raw`(?:(?:number\s+)?plate|registration(?:\s+number)?|reg(?:\s+(?:number|no\.?))?)`
+/** What the caller should read back, when anything about the plate is worth checking. */
+function checkOf(text: string): PlateCheck | undefined {
+  const r = plateRead(text)
+  if (!r || isPlateMiss(r) || (!r.spoken && !r.corrections.length)) return undefined
+  const doubtful = r.corrections.length > 0 || !isUkPlate(r.plate)
+  return { plate: r.plate, spoken: r.spoken, corrections: r.corrections, doubtful }
+}
+
+const PLATE_WORD = String.raw`(?:(?:(?:number|licen[cs]e)\s+)?plate|numberplate|registration(?:\s+(?:number|plate))?|reg(?:\s+(?:number|no\.?|plate))?)`
 
 /** Current, prefix and suffix style UK plates: the only ones taken without a "plate"/"reg" keyword. */
 const UK_PLATE = /^(?:[A-Z]{2}\d{2}[A-Z]{3}|[A-Z]\d{1,3}[A-Z]{3}|[A-Z]{3}\d{1,3}[A-Z])$/
@@ -161,10 +202,10 @@ const UK_PLATE = /^(?:[A-Z]{2}\d{2}[A-Z]{3}|[A-Z]\d{1,3}[A-Z]{3}|[A-Z]{3}\d{1,3}
  * any plate shape is taken; after "his car is" or "she drives" only a UK one
  * is, or "BMW 320" would become a registration.
  */
-function carWithPlate(text: string, keyed: boolean): Record<string, string | number> | null {
+function carWithPlate(text: string, keyed: boolean): { car: Record<string, string | number>; plateText: string } | null {
   const t = text.trim().replace(/^(?:is|was)\s+/i, '')
-  const plate = plateFrom(t)
-  if (plate && (keyed || (UK_PLATE.test(plate.replace(/\s/g, '')) && !MAKES.test(t)))) return { registration: plate }
+  const plate = plateFrom(t, { keyed })
+  if (plate && (keyed || (UK_PLATE.test(plate.replace(/\s/g, '')) && !MAKES.test(t)))) return { car: { registration: plate }, plateText: t }
   const inner = new RegExp(String.raw`^(.+?)(?:,\s*|\s+)(?:with\s+)?(?:(?:the|its)\s+)?${PLATE_WORD}(?:\s+is)?\s+(.+)$`, 'i').exec(t)
   // Without a keyword, only a current-style plate at the very end is taken.
   const bare = inner ? null : /^(.+?)[,\s]+([A-Z]{2}\d{2}\s?[A-Z]{3})$/i.exec(t)
@@ -172,7 +213,7 @@ function carWithPlate(text: string, keyed: boolean): Record<string, string | num
   const reg = m && plateFrom(m[2])
   const car = m && vehicleFrom(m[1].replace(/,$/, ''))
   if (!reg || !car || car.registration) return null
-  return { ...car, registration: reg }
+  return { car: { ...car, registration: reg }, plateText: m[2] }
 }
 
 /** Where the car is said: ", number plate …", " and his reg is …", ", she drives …". */
@@ -183,6 +224,9 @@ const CAR_CLAUSE = new RegExp(
     String.raw`)\s+`,
   'gi',
 )
+
+/** What is left in front of a plate keyword when nobody was named. */
+const NOT_A_NAME = /^(?:(?:a|an|the|new|this|that)\s+)*(?:number|licen[cs]e|vehicle|car|van|reg|registration|plate|customer)?$/i
 
 /** The clause itself said "plate", "reg" or "registration". */
 const PLATE_KEYED = new RegExp(String.raw`\b${PLATE_WORD}\b`, 'i')
@@ -197,7 +241,9 @@ const MAKES =
  * and a registration; anything less is left for the other patterns.
  */
 function customerWithCar(t: string): GarageCommand | null {
-  const m = /^(?:add|create|register|save|new)(?: a)?(?: new)?( customer(?: record)?)?(?: (?:called|named|for))?\s+(.+)$/i.exec(t)
+  // "At James Wilson, phone …": "add" as the on-device recogniser has heard it.
+  // Only ever with a name and a plate after it, and still only a preview.
+  const m = /^(?:add|at|ad|create|register|save|new)(?: a)?(?: new)?( customer(?: record)?)?(?: (?:called|named|for))?\s+(.+)$/i.exec(t)
   if (!m) return null
   const said = m[1] !== undefined
   const body = m[2]
@@ -205,12 +251,19 @@ function customerWithCar(t: string): GarageCommand | null {
   // "James", who drives a "Dyke".
   for (const c of [...body.matchAll(CAR_CLAUSE)].reverse()) {
     const head = body.slice(0, c.index).trim()
-    const vehicle = carWithPlate(body.slice(c.index + c[0].length), PLATE_KEYED.test(c[0]))
-    const who = vehicle && nameAndDetails(head)
-    if (!vehicle || !who) continue
+    // "add number plate …", "add a vehicle with registration …": no person in it.
+    if (NOT_A_NAME.test(head)) continue
+    const found = carWithPlate(body.slice(c.index + c[0].length), PLATE_KEYED.test(c[0]))
+    const who = found && nameAndDetails(head)
+    if (!found || !who) continue
     // "add a Ford Focus reg AB12 CDE" names a car, not a person, unless they said "customer".
     if (!said && MAKES.test(who.name)) return null
-    return { kind: 'action', action: { type: 'add_customer_vehicle', customer: { name: who.name, ...who.extra }, vehicle } }
+    const check = checkOf(found.plateText)
+    return {
+      kind: 'action',
+      action: { type: 'add_customer_vehicle', customer: { name: who.name, ...who.extra }, vehicle: found.car },
+      ...(check ? { check } : {}),
+    }
   }
   return null
 }
@@ -255,6 +308,10 @@ const VEHICLE_FIELD: Record<string, string> = {
 export function matchGarageCommand(said: string, { pending = false } = {}): GarageCommand | null {
   const t = tidy(said)
   if (!t || t.length > 300) return null
+  return matchTidy(t, pending) ?? unreadablePlate(t)
+}
+
+function matchTidy(t: string, pending: boolean): GarageCommand | null {
   let m: RegExpExecArray | null
 
   if (pending) {
@@ -262,6 +319,20 @@ export function matchGarageCommand(said: string, { pending = false } = {}): Gara
       return { kind: 'confirm' }
     }
     if (/^(?:no[, ]*)?(?:cancel|discard|don't save|do not save|scrap)(?: (?:it|that|the changes?|the change))?$/i.test(t)) return { kind: 'cancel' }
+    // "No, it's GK53 UJM" / "change the registration to GK53 UJM": the plate
+    // in the preview was misheard. The same change is shown again with this one.
+    const fix = new RegExp(
+      String.raw`^(?:no[, ]+)?(?:(?:it'?s|it is|that'?s|that should be|it should be)\s+|(?:change|correct|make)\s+(?:the\s+)?${PLATE_WORD}\s+(?:to|into)\s+|(?:the\s+)?${PLATE_WORD}\s+(?:is|should be)\s+)(.+)$`,
+      'i',
+    ).exec(t)
+    if (fix) {
+      const r = plateRead(fix[1])
+      if (isPlateMiss(r)) return unclear(r.heard)
+      if (r) {
+        const check = checkOf(fix[1])
+        return { kind: 'correct_plate', registration: r.plate, ...(check ? { check } : {}) }
+      }
+    }
   }
 
   if (/^(?:open|show|go to)(?: me)?(?: the)? (?:garage records|customer records|records)$/i.test(t)) return { kind: 'open' }
@@ -281,6 +352,23 @@ export function matchGarageCommand(said: string, { pending = false } = {}): Gara
   // add James Wilson, phone 07700 900123, number plate GK53 UJL
   const both = customerWithCar(t)
   if (both) return both
+
+  // add number plate GK53 UJL / add a vehicle with registration GK53 UJL
+  if ((m = new RegExp(String.raw`^(?:add|at|save|record)(?: (?:a|an|the))?(?: new)?(?: (?:vehicle|car|van)(?: with)?(?: (?:a|the))?)? ${PLATE_WORD}(?: (?:of|is))?\s+(.+)$`, 'i').exec(t))) {
+    const reg = plateFrom(m[1])
+    if (reg) return withCheck({ type: 'add_vehicle', vehicle: { registration: reg } }, m[1])
+  }
+
+  // his number plate is GK53 UJL / James Wilson's car registration is GK53 UJL
+  if ((m = new RegExp(String.raw`^(?:(?:and|so|also)\s+)?(.+?)\s+(?:(?:car|van|vehicle)(?:'s)?\s+)?${PLATE_WORD}(?:\s+(?:is|will be|should be))?\s+(.+)$`, 'i').exec(t))) {
+    const owner = m[1].trim()
+    const reg = plateFrom(m[2])
+    const possessive = /^(?:his|her|their)$/i.test(owner) || /(?:'s|s')$/i.test(owner)
+    if (reg && possessive && !QUESTION.test(owner)) {
+      const customer = customerRef(owner)
+      if (customer) return withCheck({ type: 'add_vehicle', customer, vehicle: { registration: reg } }, m[2])
+    }
+  }
 
   // add a new customer called James Wilson [with phone …]
   if ((m = /^(?:add|create|new)(?: a)?(?: new)? customer(?: record)?(?: (?:called|named|for))?\s+(.+)$/i.exec(t))) {
@@ -364,4 +452,44 @@ export function matchGarageCommand(said: string, { pending = false } = {}): Gara
     return { kind: 'action', action: { type: 'search_purchases', query: m[1] } }
   }
   return null
+}
+
+/**
+ * Asked to save a registration that could not be read safely. Said back,
+ * rather than left for the model, which might guess at one.
+ */
+function unreadablePlate(t: string): GarageCommand | null {
+  if (/^(?:add|at|save|record|register|new|create)\b|^(?:his|her|their)\b|(?:'s|s') /i.test(t) && !QUESTION.test(t)) {
+    const all = [...t.matchAll(new RegExp(String.raw`\b${PLATE_WORD}(?:\s+(?:is|of))?\s+`, 'gi'))]
+    const last = all.at(-1)
+    if (last) {
+      const tail = t.slice(last.index + last[0].length)
+      const r = plateRead(tail)
+      if (isPlateMiss(r)) return unclear(r.heard)
+      if (!r && looksLikeAPlateAttempt(tail)) return unclear(tail)
+    }
+  }
+  return null
+}
+
+/** Questions that mention a customer's plate are for JARVIS, not commands. */
+const QUESTION = /^(?:what|which|who|whose|where|when|why|how|is|are|does|did|do|can|could|should|would|will|has|have|tell|show|find|look)\b/i
+
+function withCheck(action: Action, plateText: string): GarageCommand {
+  const check = checkOf(plateText)
+  return { kind: 'action', action, ...(check ? { check } : {}) }
+}
+
+/** Digits, or letters said one at a time: someone was reading out a plate. */
+function looksLikeAPlateAttempt(tail: string): boolean {
+  const words = tail.trim().split(/[\s,.-]+/).filter(Boolean)
+  return /\d|\b(?:zero|oh|one|two|three|four|five|six|seven|eight|nine|ten|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)\b/i.test(tail) ||
+    words.filter((w) => w.length === 1).length >= 2
+}
+
+function unclear(heard: string): GarageCommand {
+  return {
+    kind: 'clarify',
+    text: `I didn't catch that registration clearly, sir${heard ? ` — I heard "${heard.slice(0, 40)}"` : ''}. Please say it again, or type it.`,
+  }
 }

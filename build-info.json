@@ -1,0 +1,12 @@
+{
+  "name": "JARVIS",
+  "appId": "ai.jarvis.automotive",
+  "channel": "",
+  "feed": "",
+  "commit": "5cf5fbf2d401dcc11e254cd249acbccfb9253244",
+  "dirty": true,
+  "builtAt": "2026-10-30T00:15:30.858Z",
+  "source": "ce13957ac89b9a5b5cc364b8b9c2a4938e0bec74743efeec3b75942e1407b456",
+  "interfaceBuiltAt": "2026-10-30T00:15:27.583Z",
+  "keys": {}
+}

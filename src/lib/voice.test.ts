@@ -12,7 +12,7 @@ import { ENDPOINT_DEFAULTS, type EndpointSettings } from './turn.ts'
  * logic under test is.
  */
 
-mock.module('./audio.ts', { namedExports: { getMic: async () => ({}), MicReleasedError: class extends Error {} } })
+mock.module('./audio.ts', { namedExports: { getMic: async () => ({}), micDevice: () => 'Test Microphone', MicReleasedError: class extends Error {} } })
 /** What the fake speakers are saying, for the echo and interrupt checks. */
 const tts = { now: '' }
 mock.module('./tts.ts', { namedExports: { speakingNow: () => tts.now } })
@@ -21,7 +21,7 @@ mock.module('./vad.ts', { namedExports: { startVad: async () => null } })
 mock.module('../config.ts', {
   namedExports: { BRIDGE_HTTP_URL: 'http://localhost:0', WAKE_BARE_NAME: false, STT_ENGINE: 'auto' },
 })
-mock.module('./localStt.ts', { namedExports: { transcribeLocal: async () => '', warmLocalStt: () => {} } })
+mock.module('./localStt.ts', { namedExports: { transcribeLocal: async () => '', warmLocalStt: () => {}, sttState: { status: 'ready', progress: 1 } } })
 
 type Result = { transcript: string }[] & { isFinal: boolean }
 

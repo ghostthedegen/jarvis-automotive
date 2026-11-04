@@ -27,6 +27,7 @@ import { sourceState, verifyDist } from '../../scripts/build-manifest.mjs'
 import { stamp } from './stamp-build.mjs'
 import { bundleGarage } from './bundle-garage.mjs'
 import { bundleBackend } from './bundle-backend.mjs'
+import { buildWake } from './build-wake.mjs'
 
 const installer = process.argv.includes('--installer')
 const pkg = JSON.parse(readFileSync('package.json', 'utf8'))
@@ -39,6 +40,8 @@ const built = verifyDist('dist', source)
 await bundleGarage()
 // The backend the app runs itself (bridge/), rebuilt from the same source.
 await bundleBackend()
+// Always Ready's wake listener, compiled from desktop/wake/ with Windows' own C# compiler.
+buildWake()
 const info = stamp(process.env, { source: source.fingerprint, interfaceBuiltAt: built.builtAt })
 const test = info.channel === 'test'
 

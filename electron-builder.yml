@@ -23,6 +23,9 @@ files:
   - package.json
   - desktop/main.cjs
   - desktop/preload.cjs
+  - desktop/always-ready.html
+  - desktop/always-ready.js
+  - desktop/always-ready-preload.cjs
   - desktop/lib/*.cjs
   - desktop/lib/backend/*.mjs
   - desktop/build-info.json
@@ -31,6 +34,12 @@ files:
   - dist/**/*
   - "!node_modules/**/*"
 asar: true
+# Always Ready's wake listener (desktop/wake/, compiled by build-wake.mjs) is a
+# program, and programs cannot run from inside the asar: it goes beside it, in
+# resources\wake\.
+extraResources:
+  - from: desktop/wake/bin/JarvisWake.exe
+    to: wake/JarvisWake.exe
 # Publishing is CI's job (.github/workflows/release.yml), with a signed
 # manifest electron-builder does not produce. Never from a developer machine.
 publish: null

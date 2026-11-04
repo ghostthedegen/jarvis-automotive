@@ -98,6 +98,13 @@ standalone installer (`npm run desktop:installer`) does not include the brain
 yet. See [desktop/README.md](desktop/README.md) for what works, what still
 depends on WSL, and the plan for a production backend.
 
+**Always Ready** (optional, off by default): say *"Hey Jarvis"* or *"Hi
+Jarvis"* and JARVIS opens even with its window closed. It sits in the
+notification area, can start with Windows, and uses Windows' own offline
+speech recogniser. No audio is recorded or sent anywhere. Details,
+measured accuracy and limits:
+[desktop/README.md](desktop/README.md#always-ready-hey-jarvis-with-the-window-closed).
+
 ## How it works
 
 JARVIS is two processes. The browser is the face and the voice; the bridge is

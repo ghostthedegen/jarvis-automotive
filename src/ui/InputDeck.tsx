@@ -12,6 +12,7 @@ import { WebNotes } from './WebNotes'
 import { useScan } from '../scanStore'
 import { useGarage } from '../garageStore'
 import { Updates } from './Updates'
+import { AiSetup } from './AiSetup'
 
 /**
  * The conversation: JARVIS's card, the prompt chips, the composer and the
@@ -120,6 +121,7 @@ function Tuning() {
         </button>
       </div>
       <Updates />
+      <AiSetup />
     </motion.div>
   )
 }

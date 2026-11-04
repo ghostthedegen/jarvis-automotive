@@ -4,6 +4,7 @@ import type { ResponseMode } from '../store'
 import type { Blade, Panel } from '../store'
 import { BRIDGE_WS_URL, bridgeKey } from '../config'
 import { isDesktop } from './desktop'
+import { connectWhileStarting } from './firstConnect'
 
 /**
  * Client for the local bridge (see bridge/server.mjs).
@@ -205,7 +206,9 @@ function scheduleReconnect() {
   attempt += 1
   clearTimeout(reconnectTimer)
   reconnectTimer = window.setTimeout(() => {
-    void connect().catch(() => {})
+    // A backend restarting (a new API key, say) can take longer than one
+    // delay: a failed re-dial schedules the next, until the backoff runs out.
+    void connect().catch(() => scheduleReconnect())
   }, delay)
 }
 
@@ -425,7 +428,7 @@ function connect(): Promise<WebSocket> {
 
 /** Open the socket early so the first "Hey Jarvis" isn't waiting on a handshake. */
 export async function warmBridge(): Promise<void> {
-  await connect()
+  await connectWhileStarting(connect, isDesktop())
   // Don't block startup if the bridge never announces — the dispatcher fills
   // the rail in whenever the list does turn up.
   await Promise.race([

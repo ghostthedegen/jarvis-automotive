@@ -29,6 +29,37 @@ export type DesktopApi = {
   log: (level: 'info' | 'warn' | 'error', message: string) => void
   /** The installed app's updater (desktop/lib/updater.cjs). */
   updates?: DesktopUpdates
+  /** Always Ready's wake phrase, heard by the desktop app (desktop/lib/wake.cjs). */
+  alwaysReady?: {
+    onWake: (fn: () => void) => () => void
+    /** This page's voice loop holds the microphone (true) or released it. Older builds lack it. */
+    voiceActive?: (on: boolean) => void
+    /** This page heard "Hi Jarvis" itself: show the window if it is hidden. */
+    pageWake?: () => void
+  }
+  /** Quit completely (wake listener and backend too). Refused unless confirmed while work is unsaved or Always Ready is on. */
+  exit?: (confirmed?: boolean) => Promise<{ ok: boolean; unsaved: string[]; alwaysReady?: boolean } | null>
+  /** Close the window to the tray, as its X does: Always Ready keeps listening. */
+  closeToTray?: () => Promise<boolean>
+  /** Settings → Claude AI (desktop/lib/ai-setup.cjs). */
+  ai?: DesktopAi
+}
+
+/** Backend reachability and Claude availability, told apart. Never the key. */
+export type AiStatus = {
+  mode: 'embedded' | 'wsl' | 'external'
+  backend: 'connected' | 'starting' | 'not running'
+  ai: { provider: string; ready: boolean; code: string } | null
+  credential: { stored: boolean; kind: 'apiKey' | 'token' | null; encryption: boolean }
+  /** Whether a stored key is what this build answers with (the standalone app), or unused (development). */
+  keyApplies: boolean
+}
+
+export type DesktopAi = {
+  status: () => Promise<AiStatus | null>
+  setKey: (key: string) => Promise<{ ok: boolean; message: string } | null>
+  clearKey: () => Promise<{ ok: boolean; message: string } | null>
+  test: () => Promise<{ ok: boolean; message: string; status: AiStatus } | null>
 }
 
 export type UpdateStatus = 'idle' | 'checking' | 'current' | 'downloading' | 'ready' | 'error' | 'disabled' | 'installing'

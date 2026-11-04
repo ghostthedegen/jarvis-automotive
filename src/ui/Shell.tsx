@@ -1,5 +1,9 @@
-import { useEffect, useState, type ReactNode } from 'react'
-import { useStore, accentFor, type Link, type Phase } from '../store'
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
+import { useStore, accentFor, type Phase } from '../store'
+import { createPortal } from 'react-dom'
+import { BACKEND } from '../config'
+import { aiReadout } from '../lib/aiReadout'
+import { desktop } from '../lib/desktop'
 import { activeCase, useScan } from '../scanStore'
 import { vehicles } from '../lib/scan/cases'
 import { ANALYSE_PROMPT } from '../lib/scan/context'
@@ -90,6 +94,12 @@ const PATHS: Record<string, ReactNode> = {
     </>
   ),
   chevron: <path d="m9 6 6 6-6 6" />,
+  power: (
+    <>
+      <path d="M12 3.5v8" />
+      <path d="M6.6 6.8a7.5 7.5 0 1 0 10.8 0" />
+    </>
+  ),
   customers: (
     <>
       <circle cx="9" cy="8" r="3.2" />
@@ -133,11 +143,7 @@ const phaseText: Record<Phase, string> = {
   speaking: 'RESPONDING',
 }
 
-const linkText: Record<Link, [string, Level]> = {
-  connecting: ['Connecting', 'busy'],
-  online: ['Online', 'ok'],
-  offline: ['Offline', 'warn'],
-}
+
 
 function useOnline() {
   const [online, setOnline] = useState(() => navigator.onLine)
@@ -158,21 +164,52 @@ function useOnline() {
 function useSystems() {
   const phase = useStore((s) => s.phase)
   const link = useStore((s) => s.link)
+  const aiInfo = useStore((s) => s.ai)
   const push = useStore((s) => s.voiceSettings.inputMode === 'push')
   const voiceMode = useStore((s) => s.voiceMode)
   const voiceResponse = useStore((s) => s.voiceResponse)
+  const mic = useStore((s) => s.mic)
   const online = useOnline()
 
   const up = phase !== 'offline' && phase !== 'boot'
-  const ai: [string, Level] = up ? linkText[link] : ['Standby', 'off']
+  const ai: [string, Level] = up ? aiReadout(link, aiInfo, BACKEND === 'bridge') : ['Standby', 'off']
 
+  // Whether he can actually hear, not only whether he is waiting to: a dead
+  // microphone or a speech model that never loaded used to read "Ready".
+  const waiting = phase === 'listening' || phase === 'waking'
+  // Each state says which of the two stages it is in: waiting for his name,
+  // or taking a command. Hearing "Hi Jarvis" is not the same as hearing what
+  // came after it, and a single "Ready" could not tell them apart.
   const input: [string, Level] = !up
     ? ['Standby', 'off']
     : !voiceMode
       ? ['Voice Mode OFF', 'off']
-      : phase === 'listening' || phase === 'waking'
-      ? ['Listening', 'busy']
-      : [push ? 'Ready · push to talk' : 'Ready', 'ok']
+      // mic is null while the loop starts, and always on the browser engine,
+      // which reports no status: those read as the phase alone.
+      : mic?.state === 'error'
+        ? [`Not hearing · ${mic.detail}`, 'warn']
+        : mic?.state === 'loading'
+            ? [`Starting · ${mic.detail}`, 'busy']
+            : waiting
+              ? mic?.state === 'hearing'
+                ? ['Hearing you…', 'busy']
+                : mic?.state === 'transcribing'
+                  ? ['Understanding…', 'busy']
+                  : ['Listening for your command', 'busy']
+              : mic?.state === 'hearing'
+                ? ['Receiving audio…', 'ok']
+                : mic?.state === 'transcribing'
+                  ? ['Checking for “Hi Jarvis”…', 'ok']
+                  : [push ? 'Ready · push to talk' : 'Waiting for “Hi Jarvis”', 'ok']
+  /** Which microphone, by name, so a wrong default device is visible. */
+  const device: [string, Level] | null = !up || !voiceMode
+    ? null
+    : mic?.device
+      ? [mic.device, mic.state === 'error' ? 'warn' : 'ok']
+      : mic?.state === 'error'
+        ? ['None open', 'warn']
+        : null
+  const micFailed = up && voiceMode && mic?.state === 'error'
 
   const output: [string, Level] = !up
     ? ['Standby', 'off']
@@ -186,7 +223,18 @@ function useSystems() {
 
   const internet: [string, Level] = online ? ['Connected', 'ok'] : ['Offline', 'warn']
 
-  return { phase, up, ai, input, output, internet, voiceMode }
+  /** The top bar's microphone chip: only when there is something to say. */
+  const micChip: [string, Level] | null = !up || !voiceMode
+    ? null
+    : mic?.state === 'error'
+      ? [`MIC · ${mic.detail.toUpperCase()}`, 'warn']
+      : mic?.state === 'loading'
+        ? [`MIC · ${mic.detail.toUpperCase()}`, 'busy']
+        : waiting
+          ? [mic?.state === 'hearing' ? 'HEARING YOU' : mic?.state === 'transcribing' ? 'UNDERSTANDING' : 'LISTENING', 'busy']
+          : null
+
+  return { phase, up, ai, input, output, internet, voiceMode, micChip, device, micFailed }
 }
 
 function StatusRow({ label, state }: { label: string; state: [string, Level] }) {
@@ -201,7 +249,7 @@ function StatusRow({ label, state }: { label: string; state: [string, Level] }) 
   )
 }
 
-function SystemStatus() {
+function SystemStatus({ onMicRetry }: { onMicRetry: () => void }) {
   const sys = useSystems()
   const scan = useScan(activeCase)
   const saved = useScan((s) => s.cases.length)
@@ -219,6 +267,12 @@ function SystemStatus() {
       <h2 className="ax-h">System Status</h2>
       <StatusRow label="Claude AI" state={sys.ai} />
       <StatusRow label="Voice Input" state={sys.input} />
+      {sys.device && <StatusRow label="Microphone" state={sys.device} />}
+      {sys.micFailed && (
+        <button type="button" className="ax-mic-retry" onClick={onMicRetry}>
+          Retry microphone
+        </button>
+      )}
       <StatusRow label="Voice Output" state={sys.output} />
       <StatusRow label="Diagnostics" state={diag} />
       {/* This browser's storage — not a database, and it does not say so. */}
@@ -288,6 +342,12 @@ function TopBar({ onTalk }: { onTalk: () => void }) {
           <span className="ax-sys-dot" />
           {label}
         </span>
+        {sys.micChip && (
+          <span className={`ax-online ax-${sys.micChip[1]} ax-mic-state`} role="status" aria-live="polite">
+            <span className="ax-sys-dot" />
+            {sys.micChip[0]}
+          </span>
+        )}
         <button
           type="button"
           className={`ax-icon-btn ${listening ? 'on' : ''}`}
@@ -309,8 +369,142 @@ function TopBar({ onTalk }: { onTalk: () => void }) {
         >
           <Icon name="gear" />
         </button>
+        <ExitButton />
       </div>
     </header>
+  )
+}
+
+const EXIT_TIP = 'Exit JARVIS: stops everything, including “Hey Jarvis”. To keep voice wake-up, close to the tray instead.'
+
+/**
+ * Exit JARVIS, in the desktop app only. Not the window's close button: that
+ * leaves JARVIS in the tray with Always Ready listening; this quits the app,
+ * its wake listener and its AI backend, and releases the microphone, so voice
+ * cannot bring it back until it is started again. In full screen there is no
+ * title bar, so this is the only way out on screen: with Always Ready on it
+ * asks first and offers Close to tray, and it names any unsaved work.
+ */
+function ExitButton() {
+  const exit = desktop()?.exit
+  const closeToTray = desktop()?.closeToTray
+  const [ask, setAsk] = useState<{ unsaved: string[]; alwaysReady: boolean } | null>(null)
+  const [busy, setBusy] = useState(false)
+  const button = useRef<HTMLButtonElement>(null)
+  const dialog = useRef<HTMLDivElement>(null)
+  if (!exit) return null
+
+  const cancel = () => {
+    setAsk(null)
+    // Back where the person was, not lost behind a closed dialog.
+    requestAnimationFrame(() => button.current?.focus())
+  }
+  // Space and Enter are global talk keys (App.tsx): here they press the button.
+  const ownKeys = (e: ReactKeyboardEvent) => {
+    if (e.key === ' ' || e.key === 'Enter') e.stopPropagation()
+  }
+  // Inside the dialog every key is the dialog's: Escape cancels, Tab stays in it.
+  const dialogKeys = (e: ReactKeyboardEvent) => {
+    e.stopPropagation()
+    if (e.key === 'Escape') {
+      e.preventDefault()
+      cancel()
+    } else if (e.key === 'Tab') {
+      const items = [...(dialog.current?.querySelectorAll<HTMLButtonElement>('button') ?? [])]
+      if (!items.length) return
+      const i = items.indexOf(document.activeElement as HTMLButtonElement)
+      const next = e.shiftKey ? (i <= 0 ? items.length - 1 : i - 1) : i === items.length - 1 ? 0 : i + 1
+      e.preventDefault()
+      items[next].focus()
+    }
+  }
+
+  const go = async (confirmed: boolean) => {
+    setBusy(true)
+    const r = await exit(confirmed)
+    if (r && !r.ok) {
+      setAsk({ unsaved: r.unsaved, alwaysReady: !!r.alwaysReady })
+      setBusy(false)
+    }
+  }
+  const toTray = async () => {
+    setAsk(null)
+    if (!(await closeToTray?.())) requestAnimationFrame(() => button.current?.focus())
+  }
+  const unsaved = ask?.unsaved ?? []
+
+  return (
+    <>
+      <button
+        type="button"
+        ref={button}
+        className="ax-icon-btn ax-exit"
+        onClick={() => void go(false)}
+        onKeyDown={ownKeys}
+        disabled={busy}
+        aria-label="Exit JARVIS"
+        aria-describedby="ax-exit-tip"
+        data-tip="Exit JARVIS"
+      >
+        <Icon name="power" />
+      </button>
+      <span id="ax-exit-tip" className="ax-sr-only">
+        {EXIT_TIP}
+      </span>
+      {/* On <body>, not inside .ax: the shell is its own stacking layer (z 3),
+          under the vignette and HUD, which then dimmed the whole dialog. */}
+      {ask && createPortal(
+        <div className="ax-confirm-backdrop" onClick={(e) => e.target === e.currentTarget && cancel()}>
+          <div
+            ref={dialog}
+            className="ax-confirm"
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="ax-exit-title"
+            aria-describedby="ax-exit-desc"
+            onKeyDown={dialogKeys}
+          >
+            <h2 className="ax-h" id="ax-exit-title">
+              Exit JARVIS?
+            </h2>
+            <div id="ax-exit-desc">
+              {unsaved.length > 0 && (
+                <>
+                  <p>This has not been saved and will be lost:</p>
+                  <ul>
+                    {unsaved.map((u) => (
+                      <li key={u}>{u}</li>
+                    ))}
+                  </ul>
+                </>
+              )}
+              {ask.alwaysReady ? (
+                <p className={unsaved.length ? 'ax-confirm-note' : undefined}>
+                  Exit completely stops “Hey Jarvis” until you open JARVIS again. Close to tray keeps it listening.
+                  {unsaved.length > 0 && ' Unsaved work is kept.'}
+                </p>
+              ) : (
+                <p className="ax-confirm-note">Exit stops everything, including “Hey Jarvis”.</p>
+              )}
+            </div>
+            <div className="ax-confirm-actions">
+              <button type="button" className="ax-confirm-btn" autoFocus={!ask.alwaysReady} onClick={cancel}>
+                Cancel
+              </button>
+              {ask.alwaysReady && closeToTray && (
+                <button type="button" className="ax-confirm-btn ax-primary" autoFocus onClick={() => void toTray()}>
+                  Close to tray
+                </button>
+              )}
+              <button type="button" className="ax-confirm-btn ax-danger" onClick={() => void go(true)}>
+                {unsaved.length ? 'Exit and discard' : 'Exit completely'}
+              </button>
+            </div>
+          </div>
+        </div>,
+        document.body,
+      )}
+    </>
   )
 }
 
@@ -585,7 +779,7 @@ function QuickTools({ onAsk }: { onAsk: (q: string) => void }) {
 
 /* ------------------------------------------------------------------ shell */
 
-export function Shell({ onTalk, onAsk }: { onTalk: () => void; onAsk: (q: string) => void }) {
+export function Shell({ onTalk, onAsk, onMicRetry }: { onTalk: () => void; onAsk: (q: string) => void; onMicRetry: () => void }) {
   const phase = useStore((s) => s.phase)
   const ui = useStore((s) => s.ui)
 
@@ -599,7 +793,7 @@ export function Shell({ onTalk, onAsk }: { onTalk: () => void; onAsk: (q: string
       <SideNav />
       <CarSilhouette />
       <Clock />
-      {ui.chrome.systems && <SystemStatus />}
+      {ui.chrome.systems && <SystemStatus onMicRetry={onMicRetry} />}
       {ui.reactor.visible && <ReactorLabels />}
       <aside className="ax-right">
         <RecentVehicles />

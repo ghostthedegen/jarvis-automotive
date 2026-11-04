@@ -58,6 +58,8 @@ test('other phrasings', () => {
   assert.deepEqual(match('undo that'), { kind: 'undo_last' })
 })
 
+/** The customer the voice brief's examples add. */
+const JAMES = { name: 'James Wilson', phone: '07700 900123' }
 const both = (customer: Record<string, string>, vehicle: Record<string, string | number>) => ({
   kind: 'action',
   action: { type: 'add_customer_vehicle', customer, vehicle },
@@ -88,12 +90,13 @@ test('a customer and their registration in one sentence', () => {
   )
   assert.deepEqual(
     match('add Sarah Jones, she drives a 2018 Ford Focus GK53UJL'),
-    both({ name: 'Sarah Jones' }, { year: 2018, make: 'Ford', model: 'Focus', registration: 'GK53UJL' }),
+    both({ name: 'Sarah Jones' }, { year: 2018, make: 'Ford', model: 'Focus', registration: 'GK53 UJL' }),
   )
 })
 
 test('voice transcripts: no punctuation, lower case, plates run together or spelled out', () => {
-  const want = both({ name: 'James Wilson', phone: '07700 900123' }, { registration: 'GK53UJL' })
+  // Normalised to the workbook's own spacing, however it was run together.
+  const want = both({ name: 'James Wilson', phone: '07700 900123' }, { registration: 'GK53 UJL' })
   assert.deepEqual(match('jarvis add james wilson phone 07700 900123 number plate gk53ujl'), want)
   assert.deepEqual(match('jarvis add james wilson his phone number is 07700 900123 and his reg is g k 5 3 u j l'), want)
   assert.deepEqual(
@@ -132,8 +135,8 @@ test('a car is not mistaken for a customer, and unclear sentences are left alone
 
 test('plates as speech-to-text writes them', () => {
   assert.equal(plateFrom('GK53 UJL'), 'GK53 UJL')
-  assert.equal(plateFrom('gk53ujl'), 'GK53UJL')
-  assert.equal(plateFrom('G K 5 3 U J L'), 'GK53UJL')
+  assert.equal(plateFrom('gk53ujl'), 'GK53 UJL')
+  assert.equal(plateFrom('G K 5 3 U J L'), 'GK53 UJL')
   assert.equal(plateFrom('is AB12 CDE'), 'AB12 CDE')
   for (const not of ['Golf', 'a Golf 7', 'unknown', '12345678901', 'Focus ST']) assert.equal(plateFrom(not), null, not)
 })
@@ -154,6 +157,88 @@ test('questions and diagnostics are left for JARVIS', () => {
     'Should I add a new customer?',
     'add coolant to the reservoir',
   ]) {
+    assert.equal(match(said), null, said)
+  }
+})
+
+test('the registration commands from the voice brief', () => {
+  const plate = { registration: 'GK53 UJL' }
+  assert.deepEqual(match('Add number plate GK53 UJL.'), { kind: 'action', action: { type: 'add_vehicle', vehicle: plate } })
+  assert.deepEqual(match("James Wilson's car registration is GK53 UJL."), {
+    kind: 'action',
+    action: { type: 'add_vehicle', customer: { name: 'James Wilson' }, vehicle: plate },
+  })
+  assert.deepEqual(match('Add James Wilson, phone 07700 900123, registration GK53 UJL.'), both(JAMES, plate))
+  assert.deepEqual(match('His number plate is GK53 UJL.'), {
+    kind: 'action',
+    action: { type: 'add_vehicle', customer: { current: true }, vehicle: plate },
+  })
+})
+
+test('every plate keyword, and never a customer called "Number" or "Vehicle"', () => {
+  for (const word of ['reg', 'registration', 'number plate', 'licence plate', 'license plate', 'plate', 'numberplate', 'reg number']) {
+    assert.deepEqual(match(`Add James Wilson, phone 07700 900123, ${word} GK53 UJL`), both(JAMES, { registration: 'GK53 UJL' }), word)
+    assert.deepEqual(match(`add ${word} GK53 UJL`), { kind: 'action', action: { type: 'add_vehicle', vehicle: { registration: 'GK53 UJL' } } }, word)
+  }
+  for (const said of ['Add a vehicle with registration GK53 UJL', 'add a car with number plate GK53 UJL', 'add a new vehicle with licence plate GK53 UJL']) {
+    assert.deepEqual(match(said), { kind: 'action', action: { type: 'add_vehicle', vehicle: { registration: 'GK53 UJL' } } }, said)
+  }
+  assert.deepEqual(match('add number plate GK53 UJL to James Wilson'), {
+    kind: 'action',
+    action: { type: 'add_vehicle', customer: { name: 'James Wilson' }, vehicle: { registration: 'GK53 UJL' } },
+  })
+})
+
+test('spoken plates: letters, digit words, tens, the phonetic alphabet', () => {
+  const spoken = { plate: 'GK53 UJL', spoken: true, corrections: [], doubtful: false }
+  for (const said of ['G K five three U J L', 'G K fifty three U J L', 'gee kay fifty-three you jay el', 'golf kilo five three uniform juliet lima', 'G K 5 three U J L']) {
+    assert.deepEqual(match(`Add James Wilson, phone 07700 900123, registration ${said}`), { ...both(JAMES, { registration: 'GK53 UJL' }), check: spoken }, said)
+  }
+  for (const written of ['GK53UJL', 'GK 53 UJL', 'G.K. 53 U.J.L.', 'gk 53u jl', 'GK53-UJL']) {
+    assert.deepEqual(match(`Add James Wilson, phone 07700 900123, registration ${written}`), both(JAMES, { registration: 'GK53 UJL' }), written)
+  }
+  // "oh" placed by the format: a letter here, a digit there.
+  assert.equal(plateFrom('Y R six four oh P K'), 'YR64 OPK')
+  assert.equal(plateFrom('A B oh two C D E'), 'AB02 CDE')
+  assert.equal(plateFrom('double G five three U J L'), 'GG53 UJL')
+})
+
+test('a likely mishearing is corrected only with a check, and an ambiguous plate is asked for again', () => {
+  // "S" where the format needs a digit: corrected, and flagged for a second look.
+  assert.deepEqual(match('add reg G K 5 S U J L'), {
+    kind: 'action',
+    action: { type: 'add_vehicle', vehicle: { registration: 'GK55 UJL' } },
+    check: { plate: 'GK55 UJL', spoken: false, corrections: ['S → 5'], doubtful: true },
+  })
+  // A spoken plate that is not a whole UK one is not saved on a plain confirm.
+  assert.equal((match('add number plate G K five') as { check?: { doubtful: boolean } }).check?.doubtful, true)
+  // "oh" where the format cannot say whether it is O or 0.
+  assert.equal(match('add reg A B oh one C D')?.kind, 'clarify')
+  // Something was read out, but it is not a plate.
+  assert.equal(match('Add a vehicle with license plate bd51 s hermor')?.kind, 'clarify')
+  // Nothing plate-like was said: not ours, as before.
+  assert.equal(match('add James Wilson, plate is unknown'), null)
+})
+
+test('a misheard plate is corrected while the preview waits', () => {
+  for (const said of ["No, it's G K 5 3 U J M", 'change the registration to GK53 UJM', 'no, the registration is GK53UJM', 'the number plate should be GK53 UJM']) {
+    const got = match(said, { pending: true })
+    assert.equal(got?.kind, 'correct_plate', said)
+    assert.equal((got as { registration: string }).registration, 'GK53 UJM', said)
+  }
+  // Without a preview waiting, "the registration is …" is not a correction.
+  assert.notEqual(match('the registration is GK53 UJM')?.kind, 'correct_plate')
+})
+
+test('what the on-device recogniser actually wrote for these sentences', () => {
+  // Measured: Windows SAPI speech, transcribed by the app's local model (moonshine-base).
+  assert.deepEqual(match('At James Wilson, 07700900123, registration gk53ujl.'), both({ name: 'James Wilson', phone: '07700900123' }, { registration: 'GK53 UJL' }))
+  assert.deepEqual(match('His number plate is gk53 ujl'), { kind: 'action', action: { type: 'add_vehicle', customer: { current: true }, vehicle: { registration: 'GK53 UJL' } } })
+  assert.deepEqual(match('Add number plate gk53ujl'), { kind: 'action', action: { type: 'add_vehicle', vehicle: { registration: 'GK53 UJL' } } })
+})
+
+test('questions about plates are still questions', () => {
+  for (const said of ["What is James Wilson's registration?", "what's the registration plate light for", 'is his number plate GK53 UJL', 'does James Wilson have a reg']) {
     assert.equal(match(said), null, said)
   }
 })

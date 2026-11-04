@@ -1,10 +1,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
-type Track = { stopped: boolean; stop(): void }
+type Track = { stopped: boolean; readyState: 'live' | 'ended'; stop(): void }
 const makeStream = () => {
-  const tracks: Track[] = [{ stopped: false, stop() { this.stopped = true } }]
-  return { getTracks: () => tracks, tracks }
+  const tracks: Track[] = [{ stopped: false, readyState: 'live', stop() { this.stopped = true; this.readyState = 'ended' } }]
+  return { getTracks: () => tracks, getAudioTracks: () => tracks, tracks }
 }
 
 let resolveNext: ((s: unknown) => void) | null = null
@@ -52,4 +52,20 @@ test('after a release the next request opens a fresh stream and keeps it', async
   assert.equal(fresh.tracks[0].stopped, false)
   releaseMic()
   assert.equal(fresh.tracks[0].stopped, true)
+})
+
+test('a stream whose microphone has gone is not handed out again', async () => {
+  const first = getMic()
+  const dead = makeStream()
+  resolveNext!(dead)
+  assert.equal(await first, dead)
+  // Unplugged, or its driver reset after sleep: the track ends by itself.
+  dead.tracks[0].readyState = 'ended'
+  const before = requests
+  const again = getMic()
+  assert.equal(requests, before + 1, 'a fresh microphone is asked for')
+  const fresh = makeStream()
+  resolveNext!(fresh)
+  assert.equal(await again, fresh)
+  releaseMic()
 })

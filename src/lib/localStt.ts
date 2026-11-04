@@ -74,12 +74,26 @@ function boot(): Worker {
   return worker
 }
 
-/** Start the model loading. Safe to call more than once; retries after a failure. */
-export function warmLocalStt(device: 'auto' | 'webgpu' | 'wasm' = LOCAL_STT_DEVICE): void {
-  if (sttState.status === 'loading' || sttState.status === 'ready') return
+/**
+ * Start the model loading. Safe to call more than once; retries after a failure.
+ * `model` is for the desktop self-test, which compares models on the same clips.
+ */
+export function warmLocalStt(device: 'auto' | 'webgpu' | 'wasm' = LOCAL_STT_DEVICE, wanted?: string): void {
+  // Unnamed, it is whichever model is loaded (or about to be).
+  const model = wanted ?? sttState.model
+  if (sttState.status === 'loading' || sttState.status === 'ready') {
+    if (model === sttState.model) return
+    // Another model asked for by name (the self-test, after the interface
+    // has already loaded the default): start again with that one.
+    for (const w of waiting.values()) w.reject(new Error('speech model replaced'))
+    waiting.clear()
+    worker?.terminate()
+    worker = null
+  }
   sttState.status = 'loading'
   sttState.error = ''
-  boot().postMessage({ type: 'load', model: LOCAL_STT_MODEL, device })
+  sttState.model = model as typeof sttState.model
+  boot().postMessage({ type: 'load', model, device })
 }
 
 /** Recorded audio -> 16kHz mono samples. */

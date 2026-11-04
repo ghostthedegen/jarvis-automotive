@@ -76,3 +76,21 @@ export function engineLabel(): string {
   if (env.elevenKey && BACKEND !== 'bridge') return 'ElevenLabs (direct)'
   return 'browser speech'
 }
+
+/**
+ * Whether Claude can answer, as the backend says (/health `ai`): which
+ * provider, and whether it is set up. Null when the backend cannot be asked or
+ * is too old to say. Never throws.
+ */
+export async function readAiStatus(): Promise<{ provider: string; ready: boolean; code: string } | null> {
+  if (BACKEND !== 'bridge') return null
+  try {
+    const res = await fetch(`${BRIDGE_HTTP_URL}/health`, { signal: AbortSignal.timeout(3000) })
+    if (!res.ok) return null
+    const ai = ((await res.json()) as { ai?: unknown }).ai as { provider?: unknown; ready?: unknown; code?: unknown } | undefined
+    if (!ai || typeof ai.provider !== 'string') return null
+    return { provider: ai.provider, ready: ai.ready === true, code: typeof ai.code === 'string' ? ai.code : '' }
+  } catch {
+    return null
+  }
+}

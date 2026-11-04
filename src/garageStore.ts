@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import { garage, GarageCallError } from './lib/garage/client'
-import type { GarageCommand, GarageTab } from './lib/garage/commands'
+import type { GarageCommand, GarageTab, PlateCheck } from './lib/garage/commands'
+import { spellPlate } from './lib/garage/plate'
 import type {
   Action,
   Candidate,
@@ -202,10 +203,23 @@ export type Told = { spoken: string; model: string }
 
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`
 
+/** The registration a write would save, if it saves one. */
+function registrationOf(a: Action): string {
+  if (a.type !== 'add_vehicle' && a.type !== 'add_customer_vehicle') return ''
+  const reg = (a.vehicle as { registration?: unknown } | undefined)?.registration
+  return typeof reg === 'string' ? reg : ''
+}
+
 /**
  * Turns an action into a preview (writes) or a result on screen (reads).
+ *
+ * @param check - how a registration in it was read (commands.ts). A doubtful
+ *   one — corrected to fit the UK format, or spoken and not a standard plate —
+ *   cannot be saved until the mechanic ticks that they have checked it.
+ * @param readBack - the voice is on this machine, so the plate may be spelled
+ *   out loud. With a cloud voice it is only shown.
  */
-export async function propose(action: Action, source: Source): Promise<Told> {
+export async function propose(action: Action, source: Source, check?: PlateCheck, readBack = false): Promise<Told> {
   const g = useGarage.getState()
   useGarage.setState({ open: true, choice: null, outcome: null })
   let resolved: Action
@@ -218,8 +232,18 @@ export async function propose(action: Action, source: Source): Promise<Told> {
   }
   try {
     if (!g.status?.active) await g.refresh()
-    const out = await garage<Plan | ReadResult>('preview', { action: resolved, source })
+    let out = await garage<Plan | ReadResult>('preview', { action: resolved, source })
     if (out.kind === 'read') return showRead(out, resolved)
+    if (check?.doubtful) {
+      const why = check.corrections.length
+        ? `changed ${check.corrections.join(', ')} to fit a UK registration`
+        : 'not a standard UK registration'
+      out = {
+        ...out,
+        requiresAck: true,
+        warnings: [`Check the registration ${check.plate}: it was ${check.spoken ? 'spoken' : 'heard'} and ${why}. If it is wrong, say "No, it's" and the right one, or cancel.`, ...out.warnings],
+      }
+    }
     if (g.pending) void garage('cancel', { planId: g.pending.plan.planId }).catch(() => {})
     useGarage.setState({ pending: { plan: out, action: resolved, source, acknowledged: false, busy: false }, tab: tabFor(resolved, g.tab) })
     const n = out.changes.length
@@ -230,8 +254,12 @@ export async function propose(action: Action, source: Source): Promise<Told> {
       }
     }
     const extra = out.requiresAck ? ' It needs a second look first.' : ''
+    // A spoken plate is the likeliest thing in the sentence to be misheard, so
+    // it is said back, a character at a time, before anything is saved.
+    const reg = registrationOf(resolved)
+    const plate = reg && (source === 'voice' || check) ? (readBack ? ` I have the registration as ${spellPlate(reg)}.` : ' Check the registration on screen.') : ''
     return {
-      spoken: `The change is on screen, sir. Confirm it to save.${extra}`,
+      spoken: `The change is on screen, sir.${plate} Confirm it to save.${extra}`,
       model: `Preview shown on the Garage Records screen: ${out.title}, ${plural(n, 'record')}${out.requiresAck ? ', with warnings to check' : ''}. Waiting for the mechanic to confirm on screen. Nothing has been saved yet.`,
     }
   } catch (err) {
@@ -372,9 +400,22 @@ export function undo(opId: string, source: Source = 'ui'): Promise<Told> {
  * A command recognised on this computer (commands.ts). Returns what JARVIS
  * says; nothing here is sent to the model.
  */
-export async function runCommand(cmd: GarageCommand, source: Source, uploadReceipt: () => void): Promise<string> {
+export async function runCommand(cmd: GarageCommand, source: Source, uploadReceipt: () => void, { readBack = false } = {}): Promise<string> {
   const g = useGarage.getState()
   switch (cmd.kind) {
+    case 'clarify':
+      // Nothing is previewed: a plate that could not be read is not guessed at.
+      useGarage.setState({ outcome: { kind: 'info', text: cmd.text } })
+      return cmd.text
+    case 'correct_plate': {
+      const p = g.pending
+      if (!p || (p.action.type !== 'add_vehicle' && p.action.type !== 'add_customer_vehicle')) {
+        return 'There is no registration waiting to be confirmed, sir.'
+      }
+      // The same change, with the plate as now said; the old preview is cancelled by propose.
+      const action = { ...p.action, vehicle: { ...p.action.vehicle, registration: cmd.registration } } as Action
+      return (await propose(action, p.source, cmd.check, readBack)).spoken
+    }
     case 'confirm':
       return (await commit()).spoken
     case 'cancel':
@@ -396,7 +437,7 @@ export async function runCommand(cmd: GarageCommand, source: Source, uploadRecei
     case 'add_uploaded_receipt':
       return previewReceipt(cmd.customer).then((t) => t.spoken)
     case 'action':
-      return (await propose(cmd.action, source)).spoken
+      return (await propose(cmd.action, source, cmd.check, readBack)).spoken
   }
 }
 
