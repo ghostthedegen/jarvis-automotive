@@ -120,6 +120,39 @@ export function wakePattern(allowBareName: boolean): RegExp {
 
 export const WAKE = wakePattern(false)
 
+/**
+ * The wake phrase as standby accepts it from a transcribed segment (the
+ * desktop app's on-device recogniser, or Scribe).
+ *
+ * Standing by, every sound the detector lets through is transcribed — talk
+ * across the workshop, the radio, a compressor — and the recogniser always
+ * writes *something*. Matching the phrase anywhere in that, with every
+ * spelling the browser engine needs, woke him for "...tell Travis..." and
+ * for a sentence that merely mentioned the phrase. So here, unlike WAKE:
+ *   - the phrase must open what was heard: someone calling him starts with
+ *     it (one lead-in word — "um", "oh", "so", "okay", "well" — is allowed);
+ *   - his name must be a clear "Jarvis". Not "Travis" or "Harvey", which are
+ *     people in a workshop, not a half-heard "Jarv", and not "Java's". The
+ *     one mishearing kept is "Hi job is", measured as how the on-device
+ *     recogniser writes a clearly spoken "Hi Jarvis" (see MISHEARD).
+ * Returns what followed the phrase ('' for the phrase alone), or null.
+ */
+// The name ends the word: not "Jarvis's", "Jarvis' car" (any apostrophe), "Jarvisson" or "Jarvis-sounding".
+const STANDBY_NAME = String.raw`(?:jarvis|jarvys|jervis|jarviss)(?![\p{L}\p{N}_'’ʼ-])`
+const STANDBY_LEAD = String.raw`^[\s"“”'‘’«(\[,.!?…—–-]*(?:(?:um+|uh+|erm?|ah+|oh|so|well|okay|ok|right)[\s,.!?…—–-]+)?`
+const GREETING = String.raw`(?:hey|hi)\b[\s,.!…—–-]*`
+const STANDBY_WAKE = new RegExp(String.raw`${STANDBY_LEAD}${GREETING}(?:${STANDBY_NAME}|${MISHEARD})`, 'iu')
+const STANDBY_WAKE_BARE = new RegExp(String.raw`${STANDBY_LEAD}(?:${GREETING}(?:${STANDBY_NAME}|${MISHEARD})|${STANDBY_NAME})`, 'iu')
+
+export function standbyWake(text: string, allowBareName = false): string | null {
+  const m = (allowBareName ? STANDBY_WAKE_BARE : STANDBY_WAKE).exec(text)
+  if (!m) return null
+  return text
+    .slice(m[0].length)
+    .replace(/^[\s,.:;!?-]+/, '')
+    .trim()
+}
+
 /** Everything after the wake phrase, which is usually the actual command. */
 export function afterWake(text: string, pattern: RegExp = WAKE): string {
   const m = pattern.exec(text)
