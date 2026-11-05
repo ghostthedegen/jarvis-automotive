@@ -5,6 +5,7 @@ import {
   WAKE,
   afterWake,
   wakePattern,
+  standbyWake,
   afterInterrupt,
   isInterrupt,
   looksUnfinished,
@@ -280,6 +281,65 @@ describe('wake word', () => {
     const bare = wakePattern(true)
     assert.ok(bare.test('Jarvis'))
     assert.equal(afterWake('jarvis open the camera', bare), 'open the camera')
+  })
+})
+
+describe('standby wake from a transcribed segment', () => {
+  test('the phrase, clearly, at the start wakes him and keeps the command', () => {
+    for (const [said, rest] of [
+      ['Hey Jarvis.', ''],
+      ['hi jarvis', ''],
+      ['Hey, Jarvis!', ''],
+      ['  Hi Jarvis, add number plate GK53 UJL', 'add number plate GK53 UJL'],
+      ["Um, hey Jarvis, what's the oil spec?", "what's the oil spec?"],
+      ['Okay, hi Jarvis.', ''],
+      ['“Hey Jarvis, open the camera.”', 'open the camera.”'],
+      ['Um? Hey Jarvis', ''],
+      ['Hey — Jarvis!', ''],
+      ['Hi job is.', ''],
+      ["Hi job is James Wilson's car", "James Wilson's car"],
+    ]) {
+      assert.equal(standbyWake(said), rest, said)
+    }
+  })
+
+  test('partial, similar and passing mentions do not wake him', () => {
+    for (const said of [
+      'Jarvis.',
+      'Okay Jarvis.',
+      'Hey Travis.',
+      'hi travis open the camera',
+      'Hi Harvey.',
+      'Hey Jarv.',
+      "Hey, Java's.",
+      'Hey.',
+      'Hi there, is the Jaguar ready?',
+      'Hi, the job is done.',
+      'the job is done',
+      "Hey, Jarvis's car is on the lift.",
+      'I told the customer you just say hey Jarvis and it listens.',
+      'The new system is called Jarvis, and hi Jarvis wakes it up.',
+      'Right, so hey Jarvis is what you say.',
+      'Hey Jarvisson.',
+      'Hey Jarvis’ car is ready.',
+      'Hey Jarvisʼs car',
+      'Hey Jarvis-sounding voice',
+      'Hey Jarvisé',
+      'Okay Jarvis.',
+      'Well, so hey Jarvis',
+    ]) {
+      assert.equal(standbyWake(said), null, said)
+    }
+  })
+
+  test('the bare name wakes him from standby only when switched on, and still only at the start', () => {
+    assert.equal(standbyWake('Jarvis, open the camera'), null)
+    assert.equal(standbyWake('Jarvis, open the camera', true), 'open the camera')
+    assert.equal(standbyWake('Hi job is', true), '')
+    assert.equal(standbyWake('ask Jarvis about it', true), null)
+    assert.equal(standbyWake('the job is done', true), null)
+    assert.equal(standbyWake('Hey hey job is done', true), null)
+    assert.equal(standbyWake("Jarvis's car", true), null)
   })
 })
 

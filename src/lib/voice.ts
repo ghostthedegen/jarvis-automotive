@@ -14,6 +14,7 @@ import {
   isInterrupt,
   afterInterrupt,
   makeAssembler,
+  standbyWake,
   type EndpointSettings,
 } from './turn'
 
@@ -568,7 +569,10 @@ async function startSegmentVoice(h: VoiceHandlers, transcriber: Transcriber): Pr
       }
 
       if (mode === 'wake') {
-        if (WAKE.test(said) && Date.now() - lastWake > WAKE_DEBOUNCE) {
+        // Only a segment that opens with the phrase, and a clear "Jarvis" in
+        // it (standbyWake): this engine transcribes every sound in the room.
+        const trailing = standbyWake(said, WAKE_BARE_NAME === true)
+        if (trailing !== null && Date.now() - lastWake > WAKE_DEBOUNCE) {
           lastWake = Date.now()
           diag.wakes++
           diag.dropped = ''
@@ -577,7 +581,6 @@ async function startSegmentVoice(h: VoiceHandlers, transcriber: Transcriber): Pr
           // what's the weather in" — pause — "London" asked about the weather
           // in nowhere. Into the assembler with them instead, like any other
           // piece of a turn; the app only has to start listening.
-          const trailing = afterWake(said, WAKE)
           vlog(`wake phrase heard${trailing ? `, ${words(trailing)} words after it` : ''}`)
           h.onWake(trailing)
           if (trailing) assemble.feed(trailing, at())

@@ -62,10 +62,11 @@ async function harness(mode: VoiceMode = 'command') {
   const errors: string[] = []
   const statuses: MicStatus[] = []
   const said: string[] = []
+  const wakes: string[] = []
   const v = await startVoice({
     mode: () => mode,
     settings: () => ({ ...ENDPOINT_DEFAULTS, endSilenceMs: 500 }),
-    onWake: () => {},
+    onWake: (trailing) => wakes.push(trailing),
     onInterrupt: () => {},
     onHearing: () => {},
     onPartial: () => {},
@@ -84,7 +85,7 @@ async function harness(mode: VoiceMode = 'command') {
     vad().h.onEnd(new Blob(['x']), 500)
     await tick(10)
   }
-  return { v, errors, statuses, said, vad, speak }
+  return { v, errors, statuses, said, wakes, vad, speak }
 }
 
 test('a transcriber that fails is said on screen once, and cleared when it works again', async () => {
@@ -127,5 +128,23 @@ test('the indicator says when he is hearing, and when the speech model failed', 
   await tick(250)
   assert.deepEqual(t.statuses.at(-1), { state: 'error', detail: 'speech model failed to load', device: 'Test Microphone' })
   sttState.status = 'ready'
+  t.v.stop()
+})
+
+test('standing by, only a segment that opens with a clear wake phrase wakes him', async () => {
+  const t = await harness('wake')
+  for (const heard of [
+    'Hey Travis.',
+    'Hey Jarv.',
+    'Okay Jarvis.',
+    'I told the customer you just say hey Jarvis and it listens.',
+    'Hi, the job is done.',
+    'Hey, hey, baby. Hi, hi, oh tonight.',
+  ]) {
+    await t.speak(heard)
+  }
+  assert.deepEqual(t.wakes, [], 'no wake from similar words, partial names or a passing mention')
+  await t.speak('Hey Jarvis, add number plate GK53 UJL')
+  assert.deepEqual(t.wakes, ['add number plate GK53 UJL'], 'the phrase, with the command after it')
   t.v.stop()
 })
