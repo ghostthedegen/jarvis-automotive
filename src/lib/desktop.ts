@@ -43,6 +43,16 @@ export type DesktopApi = {
   closeToTray?: () => Promise<boolean>
   /** Settings → Claude AI (desktop/lib/ai-setup.cjs). */
   ai?: DesktopAi
+  /** Settings → Voice ID (desktop/lib/voiceprint.cjs). Older builds lack it. */
+  voiceprint?: DesktopVoiceprint
+}
+
+/** The stored Voice ID profile; see src/lib/speaker.ts for its shape. */
+export type DesktopVoiceprint = {
+  /** `unreadable`: a profile is stored but cannot be used — fail closed on it. */
+  get: () => Promise<{ encryption: boolean; profile: unknown; unreadable?: boolean } | null>
+  set: (profile: unknown) => Promise<{ ok: boolean; message: string } | null>
+  clear: () => Promise<{ ok: boolean; message: string } | null>
 }
 
 /** Backend reachability and Claude availability, told apart. Never the key. */

@@ -20,7 +20,8 @@
  * (`node scripts/vendor.mjs`).
  */
 
-import { cpSync, existsSync, mkdirSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { pathToFileURL } from 'node:url'
 
 const RUNTIMES = [
@@ -81,4 +82,55 @@ export function vendorWasm() {
   }
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) vendorWasm()
+/**
+ * The voice-check model (src/lib/speakerWorker.ts): WeSpeaker ResNet34,
+ * trained on VoxCeleb (CC BY 4.0). Shipped inside the app and loaded from our
+ * own origin, so checking whose voice a segment is never asks the network —
+ * and never could send it audio. Pinned to one revision and to the SHA-256 of
+ * every file (the model's from Hugging Face's own LFS record); a file that does
+ * not match is refused, not used.
+ */
+const MODEL_REV = '6a61a1833ff2583aabeba044f5c8221f00b67ceb'
+const MODEL = {
+  what: 'the voice-check model',
+  base: `https://huggingface.co/onnx-community/wespeaker-voxceleb-resnet34-LM/resolve/${MODEL_REV}`,
+  to: 'public/models/wespeaker-voxceleb-resnet34-LM',
+  files: {
+    'config.json': '4a65a1544d2085d7819632f130583d83f6815f49ef6c8ba6c8eb460bd4085041',
+    'preprocessor_config.json': 'a81bbded0530b1bf5c3d395d2c5c7c266686e348be5989171290ace960f24ec2',
+    'onnx/model.onnx': '3955447b0499dc9e0a4541a895df08b03c69098eba4e56c02b5603e9f7f4fcbb',
+  },
+}
+
+const sha256 = (buf) => createHash('sha256').update(buf).digest('hex')
+
+/** Fetch the model if it is missing or altered. True when it is in place and verified. */
+export async function vendorModels() {
+  let fetched = false
+  for (const [name, want] of Object.entries(MODEL.files)) {
+    const file = `${MODEL.to}/${name}`
+    if (existsSync(file) && sha256(readFileSync(file)) === want) continue
+    try {
+      const res = await fetch(`${MODEL.base}/${name}`)
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      const buf = Buffer.from(await res.arrayBuffer())
+      const got = sha256(buf)
+      if (got !== want) throw new Error(`${name} has SHA-256 ${got}, expected ${want}`)
+      mkdirSync(file.slice(0, file.lastIndexOf('/')), { recursive: true })
+      writeFileSync(`${file}.tmp`, buf)
+      renameSync(`${file}.tmp`, file)
+      fetched = true
+    } catch (err) {
+      console.warn(`  could not vendor ${MODEL.what} (${name}): ${err.message}`)
+      return false
+    }
+  }
+  if (fetched) console.log(`  vendored ${MODEL.what} into ${MODEL.to}.`)
+  return true
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+  vendorWasm()
+  // A build without the model would ship a voice check that can never run.
+  if (!(await vendorModels())) process.exit(1)
+}

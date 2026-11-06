@@ -111,16 +111,41 @@ async function toPcm16k(blob: Blob): Promise<Float32Array> {
   return out
 }
 
-/** Words in a recorded segment, '' when there were none worth keeping. */
+/** Words in a recorded audio file, '' when there were none worth keeping.
+ *  For the desktop self-test, which feeds recorded clips straight in. */
 export async function transcribeLocal(blob: Blob): Promise<string> {
+  return transcribePcm(await toPcm16k(blob))
+}
+
+/** What became of one transcription: counts and a category, never the words. */
+export type SttResult = {
+  text: string
+  /** Words the model wrote, before cleanup. */
+  rawWords: number
+  /** nothing: the model wrote nothing. removed: cleanup took all of it. kept: words left. */
+  cleanup: 'nothing' | 'removed' | 'kept'
+}
+
+/**
+ * Words in 16kHz mono samples — a segment straight from the detector, never
+ * encoded. The array is handed to the worker (transferred), so the caller
+ * must not use it afterwards: pass a copy to keep one.
+ */
+export async function transcribePcmDetail(pcm: Float32Array): Promise<SttResult> {
   warmLocalStt()
-  const pcm = await toPcm16k(blob)
   const id = ++seq
   const raw = await new Promise<string>((resolve, reject) => {
     waiting.set(id, { resolve, reject })
     boot().postMessage({ type: 'transcribe', id, audio: pcm }, [pcm.buffer])
   })
-  return cleanTranscript(raw)
+  const text = cleanTranscript(raw)
+  const rawWords = raw.trim() ? raw.trim().split(/\s+/).length : 0
+  return { text, rawWords, cleanup: !rawWords ? 'nothing' : text ? 'kept' : 'removed' }
+}
+
+/** Just the words. */
+export async function transcribePcm(pcm: Float32Array): Promise<string> {
+  return (await transcribePcmDetail(pcm)).text
 }
 
 if (typeof window !== 'undefined') {

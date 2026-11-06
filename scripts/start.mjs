@@ -12,7 +12,7 @@
 
 import { spawn } from 'node:child_process'
 import process from 'node:process'
-import { vendorWasm } from './vendor.mjs'
+import { vendorModels, vendorWasm } from './vendor.mjs'
 
 const writes = process.argv.includes('--writes')
 
@@ -82,6 +82,7 @@ if (port) {
 }
 
 vendorWasm()
+await vendorModels()
 
 console.log('\nJ.A.R.V.I.S. starting — the brain and the face.\n')
 run('bridge', 'node', ['bridge/server.mjs'], '36', bridgeEnv)

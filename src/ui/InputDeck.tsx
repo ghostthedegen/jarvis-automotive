@@ -13,6 +13,7 @@ import { useScan } from '../scanStore'
 import { useGarage } from '../garageStore'
 import { Updates } from './Updates'
 import { AiSetup } from './AiSetup'
+import { VoiceId } from './VoiceId'
 
 /**
  * The conversation: JARVIS's card, the prompt chips, the composer and the
@@ -122,6 +123,7 @@ function Tuning() {
       </div>
       <Updates />
       <AiSetup />
+      <VoiceId />
     </motion.div>
   )
 }
