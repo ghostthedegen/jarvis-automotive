@@ -1,4 +1,5 @@
 import { getMic, MicReleasedError } from './audio'
+import { concat, lastSamples, type Captured } from './pcm'
 
 /**
  * Voice-activity detection and segment capture.
@@ -12,9 +13,9 @@ import { getMic, MicReleasedError } from './audio'
  * black box that can quietly stop answering.
  *
  * So: a running-mean noise floor, a threshold above it, and a hysteresis gate.
- * When the signal crosses the threshold a fresh recorder starts; when it falls
- * quiet for long enough the recorder stops and hands back one self-contained
- * audio blob for the bridge to transcribe. The detection is instant and local
+ * When the signal crosses the threshold a segment opens; when it falls quiet
+ * for long enough it closes and hands back the samples, in memory, for the
+ * transcriber. The detection is instant and local
  * — that is what makes barge-in feel natural — and the words come back a moment
  * later from a real transcriber that cannot silently fail the way the browser
  * one did.
@@ -30,11 +31,12 @@ import { getMic, MicReleasedError } from './audio'
 export type VadHandlers = {
   /** The signal crossed into speech. Instant; this is the barge-in trigger. */
   onStart: () => void
-  /** Speech ended. The blob is one complete, decodable audio file. */
-  onEnd: (audio: Blob, ms: number) => void
+  /** Speech ended. The segment's samples, in memory, with a short pre-roll
+   *  from before the onset so the first consonant is in it. */
+  onEnd: (audio: Captured, ms: number, tag?: string) => void
   /** 0..1 smoothed input level, for the caption/orb while capturing. */
   onLevel: (v: number) => void
-  /** Capture is impossible — no microphone, or no MediaRecorder support. */
+  /** Capture is impossible — no microphone. */
   onError: (message: string) => void
   /** The microphone went away mid-session (unplugged, driver reset). The
    *  detector has stopped itself; a new one may be started. */
@@ -48,8 +50,10 @@ export type Vad = {
   setGuard: (on: boolean) => void
   live: () => boolean
   /** End the segment being recorded now, without waiting for silence — the
-   *  push-to-talk Finish. True if a segment is on its way to onEnd. */
-  cut: () => boolean
+   *  push-to-talk Finish. True if a segment is on its way to onEnd. `tag`
+   *  is handed back with that segment's audio, so the caller can say what it
+   *  was even if another segment's audio arrives first. */
+  cut: (tag?: string) => boolean
   /** Live internals. `quietMs` is how long since the signal was last above
    *  the release level — real silence, which the turn-taking logic times. */
   meter: () => { energy: number; floor: number; threshold: number; speaking: boolean; quietMs: number }
@@ -100,19 +104,23 @@ const TICK_MS = 20
 const FLOOR_UP = 0.0008
 const FLOOR_DOWN = 0.02
 
-function pickMime(): string {
-  const candidates = [
-    'audio/webm;codecs=opus',
-    'audio/webm',
-    'audio/ogg;codecs=opus',
-    'audio/mp4',
-  ]
-  for (const m of candidates) {
-    if (typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(m)) {
-      return m
-    }
-  }
-  return ''
+/**
+ * Audio kept from before the onset. The detector confirms speech on smoothed
+ * energy, which a soft first sound — the "B" of "Beijing", an "h", an "f" —
+ * does not reach: a segment that began at the onset began after it, and the
+ * recogniser was handed "eijing" ("Asian"). A MediaRecorder started at the
+ * onset lost more still while it spun up. The tap keeps this much of the
+ * recent past, and every segment opens with it.
+ */
+const PREROLL_MS = 350
+
+/** A detector that cannot open the microphone, or was released while it did. */
+const DEAD: Vad = {
+  stop: () => {},
+  setGuard: () => {},
+  live: () => false,
+  cut: () => false,
+  meter: () => ({ energy: 0, floor: 0, threshold: 0, speaking: false, quietMs: Infinity }),
 }
 
 export async function startVad(h: VadHandlers): Promise<Vad> {
@@ -120,21 +128,15 @@ export async function startVad(h: VadHandlers): Promise<Vad> {
   try {
     stream = await getMic()
   } catch (err) {
-    if (err instanceof MicReleasedError) return { stop: () => {}, setGuard: () => {}, live: () => false, cut: () => false, meter: () => ({ energy: 0, floor: 0, threshold: 0, speaking: false, quietMs: Infinity }) }
+    if (err instanceof MicReleasedError) return DEAD
     h.onError(
       err instanceof DOMException && err.name === 'NotAllowedError'
         ? 'Microphone access denied — voice input is unavailable.'
         : 'No microphone available.',
     )
-    return { stop: () => {}, setGuard: () => {}, live: () => false, cut: () => false, meter: () => ({ energy: 0, floor: 0, threshold: 0, speaking: false, quietMs: Infinity }) }
+    return DEAD
   }
 
-  if (typeof MediaRecorder === 'undefined') {
-    h.onError('This browser cannot record audio — voice input is unavailable.')
-    return { stop: () => {}, setGuard: () => {}, live: () => false, cut: () => false, meter: () => ({ energy: 0, floor: 0, threshold: 0, speaking: false, quietMs: Infinity }) }
-  }
-
-  const mime = pickMime()
   const ctx = new AudioContext()
   // Some browsers start an AudioContext suspended even after a gesture; resume
   // is a no-op when it is already running.
@@ -145,16 +147,63 @@ export async function startVad(h: VadHandlers): Promise<Vad> {
   analyser.smoothingTimeConstant = 0.35
   source.connect(analyser)
   const buf = new Float32Array(analyser.fftSize)
-
+  const rate = ctx.sampleRate
   let stopped = false
+
+  /**
+   * The samples themselves, from the audio thread. Kept two ways: the last
+   * PREROLL_MS always (`recent`), and everything since a segment opened
+   * (`seg`). Each segment owns its own array, closed and handed over in one
+   * piece: the recorder-per-segment this replaces delivered its last chunk a
+   * moment after it stopped, by when the next segment could have started, and
+   * the chunk landed in the wrong one.
+   */
+  const recent: Float32Array[] = []
+  let recentLen = 0
+  let seg: Float32Array[] | null = null
+  /** Samples received since the start. */
+  let received = 0
+  /** No pre-roll from before this sample: everything up to it went to the
+   *  last segment — his voice, when it was cut as he stopped and the user
+   *  began. */
+  let cutAt = 0
+  const keepRecent = Math.ceil((rate * PREROLL_MS) / 1000)
+  const ingest = (chunk: Float32Array) => {
+    if (stopped) return
+    received += chunk.length
+    if (seg) seg.push(chunk)
+    recent.push(chunk)
+    recentLen += chunk.length
+    while (recent.length > 1 && recentLen - recent[0].length >= keepRecent) recentLen -= recent.shift()!.length
+  }
+  /** Muted sink: an audio node only runs while something downstream pulls it. */
+  const sink = ctx.createGain()
+  sink.gain.value = 0
+  sink.connect(ctx.destination)
+  let tap: AudioNode | null = null
+  try {
+    // Served as its own file from our origin (public/worklets): bundled, it
+    // was inlined as a data: URL, which the page's CSP rightly refuses.
+    await ctx.audioWorklet.addModule(new URL('/worklets/pcm-tap.js', location.href).href)
+    const node = new AudioWorkletNode(ctx, 'jarvis-pcm-tap', { numberOfInputs: 1, numberOfOutputs: 1, channelCount: 1, channelCountMode: 'explicit' })
+    node.port.onmessage = (e: MessageEvent<Float32Array>) => ingest(e.data)
+    tap = node
+  } catch {
+    // No worklet (an old engine, or the module refused): the deprecated
+    // processor does the same job on the main thread.
+    const node = ctx.createScriptProcessor(2048, 1, 1)
+    node.onaudioprocess = (e) => ingest(e.inputBuffer.getChannelData(0).slice())
+    tap = node
+  }
+  source.connect(tap)
+  tap.connect(sink)
+
   let guard = false
   let floor = 0.01
   let smoothEnergy = 0
   let threshold = 0
 
   // Segment state.
-  let recorder: MediaRecorder | null = null
-  let parts: Blob[] = []
   let armedAt = 0 // energy first rose; recording may be pre-rolling
   let speaking = false
   let speechStartedAt = 0
@@ -170,52 +219,33 @@ export async function startVad(h: VadHandlers): Promise<Vad> {
   }
 
   const startRecorder = () => {
-    parts = []
-    try {
-      recorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream)
-    } catch {
-      recorder = new MediaRecorder(stream)
-    }
-    recorder.ondataavailable = (e) => {
-      if (e.data && e.data.size) parts.push(e.data)
-    }
-    recorder.start()
+    // The pre-roll: what was heard just before the onset, but nothing from
+    // before a cut — that belongs to the segment the cut closed.
+    const back = Math.min(keepRecent, received - cutAt)
+    seg = [lastSamples(recent, back)]
   }
 
   const discardRecorder = () => {
-    if (!recorder) return
-    try {
-      recorder.ondataavailable = null
-      if (recorder.state !== 'inactive') recorder.stop()
-    } catch {
-      /* already gone */
-    }
-    recorder = null
-    parts = []
+    seg = null
   }
 
-  const endSegment = () => {
-    const rec = recorder
+  const endSegment = (tag?: string) => {
+    const chunks = seg
     const startedAt = speechStartedAt
     speaking = false
     speechStartedAt = 0
-    if (!rec) return
-    recorder = null
-
-    const finalise = () => {
-      const type = rec.mimeType || mime || 'audio/webm'
-      const blob = new Blob(parts, { type })
-      parts = []
-      const ms = startedAt ? performance.now() - startedAt : 0
-      h.onEnd(blob, ms)
-    }
-    rec.onstop = finalise
-    try {
-      if (rec.state !== 'inactive') rec.stop()
-      else finalise()
-    } catch {
-      finalise()
-    }
+    seg = null
+    if (!chunks) return
+    // The next segment's pre-roll stops here: these samples are this one's.
+    cutAt = received
+    const pcm = concat(chunks)
+    const ms = startedAt ? performance.now() - startedAt : 0
+    // Handed over on the next turn of the event loop, as the recorder's stop
+    // event used to be: a caller of cut() learns it returned true before the
+    // segment arrives.
+    setTimeout(() => {
+      if (!stopped) h.onEnd({ pcm, rate }, ms, tag)
+    }, 0)
   }
 
   const halt = () => {
@@ -223,7 +253,9 @@ export async function startVad(h: VadHandlers): Promise<Vad> {
     if (timer) clearInterval(timer)
     timer = null
     discardRecorder()
+    recent.length = 0
     try {
+      if (tap && 'port' in tap) (tap as AudioWorkletNode).port.onmessage = null
       source.disconnect()
       void ctx.close()
     } catch {
@@ -299,10 +331,10 @@ export async function startVad(h: VadHandlers): Promise<Vad> {
       guard = on
     },
     live: () => !stopped,
-    cut: () => {
+    cut: (tag) => {
       if (speaking) {
         armedAt = 0
-        endSegment()
+        endSegment(tag)
         return true
       }
       if (armedAt !== 0) {

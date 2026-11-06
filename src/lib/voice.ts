@@ -5,7 +5,9 @@ import { startVad, type Vad } from './vad'
 import { caps } from './capabilities'
 import { isDesktop } from './desktop'
 import { chooseInputEngine } from './inputEngine'
-import { sttState, transcribeLocal, warmLocalStt } from './localStt'
+import { sttState, transcribePcmDetail, warmLocalStt, type SttResult } from './localStt'
+import { speechFocus, to16k, wavBlob, type Captured, type SpeechFocus } from './pcm'
+import { refreshVoiceProfile, speakerState, verifySpeaker, voiceIdRequired, type Verdict } from './speaker'
 import { noteVoice } from './timing'
 import {
   wakePattern,
@@ -266,6 +268,8 @@ export const diag = {
   idleMs: 0,
   /** Times the microphone went away mid-session and was reopened. */
   micLost: 0,
+  /** Segments heard while listening that Voice ID turned away (not the enrolled voice). */
+  notYou: 0,
 }
 
 /**
@@ -274,6 +278,37 @@ export const diag = {
  * stopped. Counts and reasons only: never the words, never the audio.
  */
 const words = (s: string) => (s.trim() ? s.trim().split(/\s+/).length : 0)
+
+/** Tags the segment guardPoll closes as he stops speaking (Vad.cut). */
+const GUARD_CUT = 'guard-end'
+/** The same, for a segment that also began while nothing was to be heard. */
+const GUARD_CUT_DEAF = 'guard-end-deaf'
+
+/** A segment's length includes the quiet that closed it (SILENCE_MS in vad.ts). */
+const SEGMENT_TAIL_MS = 650
+
+/**
+ * Far fewer words than that much sound would hold if someone were talking:
+ * under one word per two seconds, judged only on three seconds of sound or
+ * more. Conversational speech runs at two to three words a second, and a
+ * pause of more than SEGMENT_TAIL_MS ends the segment, so a person is never
+ * this sparse; a television in the next room or a run of workshop noise with
+ * one word picked out of it is. Shorter segments are never judged: "Stop."
+ * on its own is a perfectly good command.
+ */
+export function tooFewWords(text: string, ms: number): boolean {
+  const sound = ms - SEGMENT_TAIL_MS
+  if (sound < 3000) return false
+  return words(text) * 2000 < sound
+}
+
+/** A Voice ID decision for the log: the score and the reason, never the audio. */
+function voiceNote(v: Verdict): string {
+  const score = v.score === null ? 'no score' : `score ${v.score.toFixed(2)}`
+  const what = v.verdict === 'mismatch' ? 'not the enrolled voice' : v.verdict === 'too-short' ? 'too little speech to judge' : v.verdict === 'unavailable' ? 'Voice ID unavailable' : 'the enrolled voice'
+  return `${what} (${score}, ${v.voicedS.toFixed(1)}s of speech)`
+}
+
 function vlog(msg: string) {
   console.info(`[jarvis] voice: ${msg}`)
 }
@@ -292,10 +327,10 @@ if (typeof window !== 'undefined') {
  * Transcripts become turns here rather than one-per-segment — see turn.ts for
  * why. Both engines build theirs the same way.
  */
-function assemblerFor(h: VoiceHandlers) {
+function assemblerFor(h: VoiceHandlers, recordings?: () => string) {
   return makeAssembler({
     emit: (text) => {
-      vlog(`command delivered (${words(text)} words)`)
+      vlog(`command delivered (${words(text)} words${recordings?.() ?? ''})`)
       diag.dropped = ''
       diag.accepted++
       noteVoice('endpoint')
@@ -364,14 +399,16 @@ export async function startVoice(h: VoiceHandlers): Promise<Voice> {
 }
 
 /** What became of one segment at the transcriber. */
-type Transcribed = { text: string } | { failed: string }
-type Transcriber = (audio: Blob) => Promise<Transcribed>
+type Transcribed = { text: string; focus?: SpeechFocus; stt?: SttResult } | { failed: string }
+/** Takes 16kHz mono samples, and does not keep or alter them. */
+type Transcriber = (pcm16k: Float32Array) => Promise<Transcribed>
 
 /** ElevenLabs Scribe, through the bridge, which holds the key. */
-const scribeTranscriber: Transcriber = async (audio) => {
+const scribeTranscriber: Transcriber = async (pcm16k) => {
+  const audio = wavBlob(pcm16k, 16000)
   const res = await fetch(`${BRIDGE_HTTP_URL}/stt`, {
     method: 'POST',
-    headers: { 'content-type': audio.type || 'audio/webm' },
+    headers: { 'content-type': audio.type },
     body: audio,
   })
   if (!res.ok) return { failed: `stt ${res.status}` }
@@ -380,12 +417,42 @@ const scribeTranscriber: Transcriber = async (audio) => {
 }
 
 /** Whisper on this machine (localStt.ts). A load failure is a failure here. */
-const localTranscriber: Transcriber = async (audio) => {
+const localTranscriber: Transcriber = async (pcm16k) => {
   try {
-    return { text: await transcribeLocal(audio) }
+    // Its own array: the worker takes ownership of what it is given, and the
+    // voice check may still need these samples. The speech alone for Moonshine,
+    // which is what quiet before the speech defeats; Whisper was never measured
+    // for it and has the recording as it came.
+    if (!String(sttState.model).includes('moonshine')) {
+      const stt = await transcribePcmDetail(pcm16k.slice())
+      return { text: stt.text, stt }
+    }
+    const focus = speechFocus(pcm16k)
+    const stt = await transcribePcmDetail(focus.pcm)
+    return { text: stt.text, focus, stt }
   } catch (err) {
     return { failed: `local stt: ${String((err as Error)?.message ?? err)}` }
   }
+}
+
+/**
+ * One captured segment on its way through: the samples, resampled for the
+ * models as soon as it closes, and the voice check, started then too when the
+ * segment will need one — both run while earlier segments are at the
+ * transcriber, so neither adds to the wait for the words.
+ */
+type Segment = {
+  /** This recording's number, so the log can follow it from capture to delivery. */
+  rec: number
+  /** The conversation going on when it was recorded. */
+  conversation: number
+  /** Recorded as a command for that conversation. */
+  command: boolean
+  guarded: boolean
+  ms: number
+  pcm: Promise<Float32Array>
+  /** Voice ID's verdict; null when no profile is enrolled. Made on first ask. */
+  voice: () => Promise<Verdict | null>
 }
 
 /** VAD + a transcriber: ElevenLabs Scribe, or Whisper on this machine. */
@@ -393,6 +460,9 @@ async function startSegmentVoice(h: VoiceHandlers, transcriber: Transcriber): Pr
   let lastWake = 0
   let lastInterrupt = 0
   let vad: Vad | null = null
+  let recSeq = 0
+  /** Bumped when listening stands down: a command recorded before that belongs to a conversation that is over. */
+  let conversation = 0
 
   /**
    * Segments waiting for the transcriber, oldest first.
@@ -413,14 +483,32 @@ async function startSegmentVoice(h: VoiceHandlers, transcriber: Transcriber): Pr
    * moment used to decide what it was, so the last sentence of his own answer
    * arrived as the user's next question.
    */
-  const pendingAudio: { audio: Blob; guarded: boolean }[] = []
+  const pendingAudio: Segment[] = []
   let draining = false
   /** The segment being recorded now overlapped his speech. */
   let segGuarded = false
   /** The segment being recorded now began while nothing was to be heard. */
   let segDeaf = false
+  /** Enrolment captures started before the segment being recorded now opened. */
+  let segCaptureGen = speakerState.captureGen
 
-  const assemble = assemblerFor(h)
+  /** Recordings whose words are in the assembler, for the delivery line. */
+  const fed: number[] = []
+  const pieces = assemblerFor(h, () => {
+    const which = fed.length ? `, rec ${fed.join('+')}` : ''
+    fed.length = 0
+    return which
+  })
+  const assemble = {
+    ...pieces,
+    cancel: () => {
+      if (fed.length) vlog(`rec ${fed.join('+')}: discarded before delivery (cancelled or stood down)`)
+      fed.length = 0
+      pieces.cancel()
+    },
+  }
+  // What Voice ID has stored, read now so the first segment does not wait on it.
+  void refreshVoiceProfile()
 
   /**
    * Failures in a row, said once. A transcriber that cannot load its model
@@ -479,7 +567,7 @@ async function startSegmentVoice(h: VoiceHandlers, transcriber: Transcriber): Pr
    * Words heard over him. Only "Hi Jarvis" does anything; the rest is either
    * his own voice or the room, and is dropped without a trace in the chat.
    */
-  const heardOver = (said: string) => {
+  const heardOver = async (said: string, seg: Segment, mine: number) => {
     if (!isInterrupt(said, speakingNow())) {
       vlog(`segment heard while he was speaking: ${words(said)} words, not "Hi Jarvis"`)
       diag.ignored++
@@ -497,11 +585,32 @@ async function startSegmentVoice(h: VoiceHandlers, transcriber: Transcriber): Pr
     diag.dropped = ''
     const rest = afterInterrupt(said)
     // What followed the phrase may be him still talking until he was stopped.
-    const trailing = rest && !isEcho(rest, speakingNow()) ? rest : ''
+    // And words from a conversation that has since ended start nothing.
+    let trailing = rest && !isEcho(rest, speakingNow()) && seg.conversation === conversation ? rest : ''
+    // And it goes on to be a command, so it has to be the enrolled voice.
+    // The interruption itself is not Voice ID's to decide.
+    let after: VoiceMode = now
+    if (trailing) {
+      const v = await seg.voice()
+      // Cancelled, stopped, or stood down while the voice was being checked:
+      // nothing from this segment may start or feed a turn now.
+      if (stale(mine)) return gone(seg.rec, mine)
+      after = h.mode()
+      if (after !== 'guard' && after !== 'command') return
+      if (v && v.verdict !== 'match') {
+        vlog(`words after "Hi Jarvis" set aside: ${voiceNote(v)}`)
+        diag.notYou++
+        trailing = ''
+      }
+      if (seg.conversation !== conversation) trailing = ''
+    }
     // He may already have finished on his own; then there is nothing to stop,
     // but the words after the phrase are still the start of a question.
-    if (now === 'guard') h.onInterrupt(trailing)
-    if (trailing) assemble.feed(trailing, at())
+    if (after === 'guard') h.onInterrupt(trailing)
+    if (trailing) {
+      fed.push(seg.rec)
+      assemble.feed(trailing, at())
+    }
   }
 
   /**
@@ -512,16 +621,77 @@ async function startSegmentVoice(h: VoiceHandlers, transcriber: Transcriber): Pr
    * recorded while listening still has to respect a stand-down that happened
    * while its transcript was on the way.
    */
-  const transcribe = async ({ audio: blob, guarded }: { audio: Blob; guarded: boolean }) => {
+  const transcribe = async (seg: Segment) => {
+    const { guarded, ms } = seg
+    if (orphaned(seg)) return vlog(`rec ${seg.rec}: discarded (listening stood down)`)
     const mode = h.mode()
     if (mode === 'deaf') {
       vlog('segment discarded before transcription: not listening')
       return
     }
+    // Voice ID enrolment took the microphone after this was recorded: it may
+    // be the first enrolment phrase, and is not a command.
+    if (speakerState.capturing) {
+      vlog('segment set aside: Voice ID is recording enrolment phrases')
+      return
+    }
     const mine = epoch
+    let verified = false
+    let pcm: Float32Array
+    try {
+      pcm = await seg.pcm
+    } catch {
+      drop('the recorded audio could not be prepared')
+      if (mode !== 'wake') nothingNew()
+      return
+    }
+    // Voice ID, before the words. A segment heard while listening that is not
+    // the enrolled user's voice is not transcribed and not sent: the
+    // television, a customer, the radio. Checked first so the room does not
+    // queue up behind the transcriber either.
+    if (mode === 'command' && !guarded) {
+      const v = await seg.voice()
+      if (stale(mine)) return gone(seg.rec, mine)
+      if (orphaned(seg)) return vlog(`rec ${seg.rec}: discarded (listening stood down)`)
+      if (v && v.verdict !== 'match') {
+        notYou(v, seg.rec)
+        return
+      }
+      if (v) {
+        verified = true
+        vlog(`segment (command): ${voiceNote(v)}, rec ${seg.rec}`)
+        voiceOk()
+      }
+    }
+    // Recorded while he spoke, and he has finished: the only thing it could
+    // still do is carry words after "Hi Jarvis" into the next command, and
+    // those must be the enrolled voice. His own voice is not — so it is not
+    // transcribed, and the user's reply queued behind it is not kept waiting
+    // for seconds of his answer to be turned back into words.
+    if (guarded && h.mode() !== 'guard') {
+      const v = await seg.voice()
+      if (stale(mine)) return gone(seg.rec, mine)
+      if (orphaned(seg)) return vlog(`rec ${seg.rec}: discarded (listening stood down)`)
+      if (v && v.verdict === 'mismatch') {
+        vlog(`segment recorded while he spoke, skipped: ${voiceNote(v)}, rec ${seg.rec}`)
+        drop('recorded while he was speaking, and not the enrolled voice')
+        return
+      }
+    }
     const t0 = performance.now()
     try {
-      const result = await transcriber(blob)
+      const result = await transcriber(pcm)
+      if ('stt' in result && result.stt) {
+        const { focus: f, stt } = result
+        const sound = f
+          ? `${f.totalS.toFixed(1)}s recorded, ${f.speechS.toFixed(1)}s speech in ${f.regions} regions, ${f.sentS.toFixed(1)}s sent (lead ${f.leadS.toFixed(2)}s, tail ${f.tailS.toFixed(2)}s)`
+          : `${(pcm.length / 16000).toFixed(1)}s recorded, all sent`
+        vlog(`rec ${seg.rec} (${guarded ? 'while he spoke' : mode}): ${sound}; model wrote ${stt.rawWords} words, cleanup ${stt.cleanup}, ${words(stt.text)} words final`)
+      }
+      // Cancelled, stopped, or enrolment took the microphone while the words
+      // were being worked out: they go nowhere.
+      if (stale(mine)) return gone(seg.rec, mine)
+      if (orphaned(seg)) return vlog(`rec ${seg.rec}: discarded (listening stood down)`)
       diag.idleMs = Math.round(performance.now() - t0)
       if ('failed' in result) {
         diag.restarts++
@@ -535,13 +705,16 @@ async function startSegmentVoice(h: VoiceHandlers, transcriber: Transcriber): Pr
       const { text } = result
       recovered()
       // Cancelled while the request was out (the user typed instead).
-      if (mine !== epoch) return
+      if (mine !== epoch) return gone(seg.rec, mine)
       const said = (text ?? '').trim()
       diag.lastError = ''
 
       if (!said) {
         drop('nothing intelligible in the segment')
-        if (mode === 'command') vlog('segment (command): no words recognised')
+        if (mode === 'command') {
+          const why = 'stt' in result && result.stt ? (result.stt.cleanup === 'removed' ? ': cleanup removed what the model wrote' : ': the model wrote nothing') : ''
+          vlog(`segment (command): no words recognised${why}, rec ${seg.rec}`)
+        }
         // Spoken to and heard as nothing: say so, rather than an empty caption.
         if (mode === 'command' && !assemble.held()) {
           h.onPartial("Didn't catch that — please say it again.")
@@ -555,7 +728,7 @@ async function startSegmentVoice(h: VoiceHandlers, transcriber: Transcriber): Pr
       diag.heardAt = Date.now()
 
       if (guarded || h.mode() === 'guard') {
-        heardOver(said)
+        await heardOver(said, seg, mine)
         return
       }
 
@@ -568,14 +741,56 @@ async function startSegmentVoice(h: VoiceHandlers, transcriber: Transcriber): Pr
         return
       }
 
+      // Seconds of sound and a word or two out of it: the room, not someone
+      // talking to him. A person speaking keeps the detector open by talking,
+      // two words a second or more; a television, music or a run of workshop
+      // noise keeps it open just as long and leaves the transcriber one stray
+      // word to find. Sent, that word was a turn — and "confirm" saves a
+      // garage record. Asking again costs the user a sentence.
+      // Not in push-to-talk: there the user chose to speak and presses Finish
+      // with the words on screen, so a short command in a noisy stretch
+      // is theirs to send.
+      // Voice ID has matched this recording: judged on the sound the words came
+      // from, since quiet taken out says nothing about how sparsely they spoke.
+      // Otherwise on the whole recording: this filter is then all that stands
+      // between a noisy room's stray "confirm" and a saved garage record.
+      const soundMs = verified && result.focus?.speechS ? Math.min(ms, result.focus.sentS * 1000) : ms
+      if (mode === 'command' && h.settings().inputMode !== 'push' && tooFewWords(said, soundMs)) {
+        drop(`${words(said)} words from ${Math.round(ms / 100) / 10}s of sound — background, not a command`)
+        vlog(`segment (command): ${words(said)} words from ${Math.round(ms)}ms of sound, dropped as background`)
+        if (!assemble.held()) {
+          h.onPartial("Didn't catch that — please say it again.")
+          noticeUntil = Date.now() + 2500
+        }
+        nothingNew()
+        return
+      }
+
       if (mode === 'wake') {
         // Only a segment that opens with the phrase, and a clear "Jarvis" in
         // it (standbyWake): this engine transcribes every sound in the room.
-        const trailing = standbyWake(said, WAKE_BARE_NAME === true)
+        let trailing = standbyWake(said, WAKE_BARE_NAME === true)
         if (trailing !== null && Date.now() - lastWake > WAKE_DEBOUNCE) {
+          // Words after it from a conversation that has since ended start nothing.
+          if (seg.conversation !== conversation) trailing = ''
           lastWake = Date.now()
           diag.wakes++
           diag.dropped = ''
+          // The wake phrase is not Voice ID's to judge. The words after it
+          // become a command, so those have to be the enrolled voice.
+          if (trailing) {
+            const v = await seg.voice()
+            // Stopped, or stood down to deaf, while the voice was checked: no wake.
+            if (stopped || h.mode() === 'deaf') return
+            if (stale(mine) || seg.conversation !== conversation || (v && v.verdict !== 'match')) {
+              if (v && v.verdict !== 'match') {
+                vlog(`words after the wake phrase set aside: ${voiceNote(v)}`)
+                diag.notYou++
+              }
+              // Cancelled meanwhile (typed instead): the wake stands, the words do not.
+              trailing = ''
+            }
+          }
           // The words after his name are the start of the command, not the
           // whole of it. They used to go straight to the model, so "Jarvis,
           // what's the weather in" — pause — "London" asked about the weather
@@ -583,7 +798,10 @@ async function startSegmentVoice(h: VoiceHandlers, transcriber: Transcriber): Pr
           // piece of a turn; the app only has to start listening.
           vlog(`wake phrase heard${trailing ? `, ${words(trailing)} words after it` : ''}`)
           h.onWake(trailing)
-          if (trailing) assemble.feed(trailing, at())
+          if (trailing) {
+            fed.push(seg.rec)
+            assemble.feed(trailing, at())
+          }
         } else {
           drop(`heard "${said.slice(-40)}" — not his name`)
           vlog(`waiting for the wake phrase: ${words(said)} words, not the wake phrase`)
@@ -594,7 +812,8 @@ async function startSegmentVoice(h: VoiceHandlers, transcriber: Transcriber): Pr
       // Not a turn yet — a piece of one. The assembler decides when the thought
       // is finished, reading the words and how long the room has been quiet.
       noteVoice('transcript')
-      vlog(`command: ${words(said)} words heard`)
+      vlog(`command: ${words(said)} words heard, rec ${seg.rec}`)
+      fed.push(seg.rec)
       assemble.feed(said, at())
     } catch (err) {
       diag.restarts++
@@ -604,6 +823,94 @@ async function startSegmentVoice(h: VoiceHandlers, transcriber: Transcriber): Pr
       failed('the speech service could not be reached')
       if (mode !== 'wake') nothingNew()
     }
+  }
+
+  /** Work on a segment that must go no further: cancelled, stopped, or enrolment has the mic. */
+  const stale = (mine: number) => mine !== epoch || stopped || speakerState.capturing
+  /**
+   * Listening stood down: what was recorded before it, at the transcriber or
+   * queued behind it, belonged to that conversation, and its words must not turn
+   * up in the next. Looked for on every level tick as well as every capture, so
+   * a stand-down and a quick return between two polls is still seen.
+   */
+  let modeSeen = h.mode()
+  const watchStandDown = () => {
+    const mode = h.mode()
+    if (modeSeen === 'command' && (mode === 'wake' || mode === 'deaf')) conversation++
+    modeSeen = mode
+  }
+  /** A command whose conversation has ended, whether or not that has been noticed yet. */
+  const orphaned = (seg: Segment) => {
+    if (!seg.command) return false
+    const mode = h.mode()
+    return seg.conversation !== conversation || mode === 'wake' || mode === 'deaf'
+  }
+  /** Why a stale segment went no further, for the log. */
+  const gone = (rec: number, mine: number) => {
+    vlog(`rec ${rec}: discarded (${mine !== epoch ? 'cancelled' : stopped ? 'listening stopped' : 'Voice ID took the microphone'})`)
+  }
+
+  /** A closed segment, its resampling started at once, its voice check on first ask. */
+  const segment = (audio: Captured, guarded: boolean, ms: number, rec: number): Segment => {
+    watchStandDown()
+    const pcm = to16k(audio)
+    // Unhandled until awaited; transcribe() reports a failure.
+    pcm.catch(() => {})
+    let voice: Promise<Verdict | null> | null = null
+    const s: Segment = {
+      rec,
+      // Settled at capture, not when its turn at the transcriber comes.
+      conversation: conversation,
+      command: !guarded && h.mode() === 'command',
+      guarded,
+      ms,
+      pcm,
+      voice: () =>
+        (voice ??= (async () => {
+          if (!(await voiceIdRequired())) return null
+          return verifySpeaker(await pcm)
+        })()),
+    }
+    // Heard while listening: the check will be needed, so start it now,
+    // alongside whatever the transcriber is still busy with.
+    if (!guarded && h.mode() === 'command') void s.voice().catch(() => {})
+    return s
+  }
+
+  /** Voice ID could not run at all, said once, like a failing transcriber. */
+  let voiceIdFailing = false
+  const voiceOk = () => {
+    if (!voiceIdFailing) return
+    voiceIdFailing = false
+    h.onError('')
+  }
+
+  /** A segment Voice ID turned away. */
+  const notYou = (v: Verdict, rec: number) => {
+    vlog(`segment (command): ${voiceNote(v)} — not transcribed, rec ${rec}`)
+    if (v.verdict === 'unavailable') {
+      drop('Voice ID could not check the voice, so it was not sent')
+      if (!voiceIdFailing) {
+        voiceIdFailing = true
+        h.onError(
+          'Voice ID could not check who is speaking, so voice commands are paused. Type instead, or delete the voice profile in Settings → Voice ID.',
+        )
+      }
+    } else if (v.verdict === 'too-short') {
+      drop('too little speech to tell whose voice it was')
+      if (!assemble.held()) {
+        h.onPartial("Didn't catch that — please say it again.")
+        noticeUntil = Date.now() + 2500
+      }
+    } else {
+      diag.notYou++
+      drop('not the enrolled voice')
+      if (!assemble.held()) {
+        h.onPartial('Ignored a voice that is not yours.')
+        noticeUntil = Date.now() + 2500
+      }
+    }
+    nothingNew()
   }
 
   /** One transcription at a time, in the order the segments were spoken. */
@@ -653,6 +960,12 @@ async function startSegmentVoice(h: VoiceHandlers, transcriber: Transcriber): Pr
       const mode = h.mode()
       diag.mode = mode
       diag.sessions++
+      segCaptureGen = speakerState.captureGen
+      // Voice ID enrolment has the microphone: nothing said now is for him.
+      if (speakerState.capturing) {
+        segDeaf = true
+        return
+      }
       segDeaf = mode === 'deaf'
       segGuarded = mode === 'guard'
       if (mode === 'deaf') return
@@ -673,24 +986,41 @@ async function startSegmentVoice(h: VoiceHandlers, transcriber: Transcriber): Pr
       // stopped him mid-answer: energy cannot say who is talking. The segment
       // is still transcribed, but only to look for "Hi Jarvis".
     },
-    onEnd: (blob, ms) => {
+    onEnd: (audio, ms, tag) => {
       awaitingCut = false
-      const guarded = segGuarded || h.mode() === 'guard'
-      const deaf = segDeaf
-      segGuarded = false
-      segDeaf = false
-      if (deaf) {
-        vlog('speech discarded: not listening (starting up, or media playing)')
+      // Tagged when guardPoll closed it because he stopped speaking: his,
+      // whatever the flags say by the time its audio arrives.
+      // A segment cut as he stopped carries its own flags in the tag, taken
+      // at the cut. The shared ones belong to whatever segment the detector
+      // opened next, and are neither read nor cleared for it.
+      const cutAtGuardEnd = tag === GUARD_CUT || tag === GUARD_CUT_DEAF
+      const guarded = cutAtGuardEnd || segGuarded || h.mode() === 'guard'
+      const deaf = cutAtGuardEnd ? tag === GUARD_CUT_DEAF : segDeaf
+      if (!cutAtGuardEnd) {
+        segGuarded = false
+        segDeaf = false
+      }
+      // Open while an enrolment capture started (and perhaps ended): it holds
+      // enrolment phrases. A cut segment is only ever searched for "Hi Jarvis".
+      const spannedCapture = !cutAtGuardEnd && segCaptureGen !== speakerState.captureGen
+      if (deaf || speakerState.capturing || spannedCapture) {
+        vlog(
+          speakerState.capturing || spannedCapture
+            ? 'speech set aside: Voice ID is recording enrolment phrases'
+            : 'speech discarded: not listening (starting up, or media playing)',
+        )
         return
       }
-      if (h.mode() !== 'wake') vlog(`segment captured (${guarded ? 'while he spoke' : h.mode()}, ${Math.round(ms)}ms)`)
+      const rec = ++recSeq
+      if (h.mode() !== 'wake') vlog(`segment captured (${guarded ? 'while he spoke' : h.mode()}, ${Math.round(ms)}ms, rec ${rec})`)
       // The detector closed the segment after a run of silence; the speech
       // itself ended at its last loud frame, which is what the user felt.
       if (!guarded) noteVoice('speechEnd', performance.now() - (vad?.meter().quietMs ?? 0))
-      pendingAudio.push({ audio: blob, guarded })
+      pendingAudio.push(segment(audio, guarded, ms, rec))
       void drain()
     },
     onLevel: (v) => {
+      watchStandDown()
       // Only paint the live level while actually listening for a command, so a
       // dormant reactor stays calm and does not twitch at every room noise.
       const mode = h.mode()
@@ -754,16 +1084,32 @@ async function startSegmentVoice(h: VoiceHandlers, transcriber: Transcriber): Pr
   // Raise the trigger bar exactly while he speaks. The mode is polled rather
   // than pushed because nothing in the app pushes phase changes here, and a
   // 200ms lag on the echo gate is imperceptible.
+  let lastPolled = h.mode()
   const guardPoll = setInterval(() => {
     const mode = h.mode()
+    const leftGuard = lastPolled === 'guard' && mode !== 'guard'
+    lastPolled = mode
     vad?.setGuard(mode === 'guard')
     // He started speaking part-way through a segment: the rest of it is him.
     if (mode === 'guard' && vad?.meter().speaking) segGuarded = true
+    // He has just finished and the detector is still hearing speech: people
+    // start answering as his last word dies away. Left as one segment, the
+    // whole of it — the user's reply included — was searched only for "Hi
+    // Jarvis" and dropped. Close his part here; the detector opens a fresh
+    // segment on the next frame if the user is still talking, and that one is
+    // a command. (The echo tail check in transcribe still applies to it.)
+    if (leftGuard && mode === 'command' && segGuarded && vad?.meter().speaking) {
+      const tag = segDeaf ? GUARD_CUT_DEAF : GUARD_CUT
+      segGuarded = false
+      segDeaf = false
+      vad.cut(tag)
+    }
     // He has stood down — by Escape, by the idle timeout, or by dropping back
     // to the wake word. Anything half-said belonged to a conversation that is
     // over, and letting the hold expire later would open the next one with a
     // fragment of the last.
     if ((mode === 'wake' || mode === 'deaf') && assemble.held()) assemble.cancel()
+    watchStandDown()
     report()
   }, 200)
 

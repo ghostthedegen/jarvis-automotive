@@ -2366,6 +2366,16 @@ kbd {
   padding: 16px 20px 18px;
 }
 .ax-deck > :not(.ax-convo) { flex: none; }
+/* Settings takes the conversation's place and is often taller than the capped
+   deck. Not shrinkable and with nothing to scroll it, the rest ran off the
+   bottom of the window, out of reach: the last sections (Claude AI, Voice ID)
+   could not be seen at all. It scrolls inside the cap instead. */
+.ax-deck > .ax-tune {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
 .ax-convo-head { display: flex; align-items: center; gap: 16px; }
 .ax-avatar {
   flex: none;

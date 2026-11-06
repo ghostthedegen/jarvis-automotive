@@ -80,6 +80,12 @@ contextBridge.exposeInMainWorld(
       clearKey: () => ipcRenderer.invoke('jarvis:ai-clear-key'),
       test: () => ipcRenderer.invoke('jarvis:ai-test'),
     }),
+    /** Settings → Voice ID (desktop/lib/voiceprint.cjs): the enrolled voice signature, encrypted for this Windows user. */
+    voiceprint: Object.freeze({
+      get: () => ipcRenderer.invoke('jarvis:voiceprint-get'),
+      set: (profile) => ipcRenderer.invoke('jarvis:voiceprint-set', profile && typeof profile === 'object' ? profile : null),
+      clear: () => ipcRenderer.invoke('jarvis:voiceprint-clear'),
+    }),
     updates: Object.freeze({
       state: () => ipcRenderer.invoke('jarvis:update-state'),
       check: () => ipcRenderer.invoke('jarvis:update-check'),

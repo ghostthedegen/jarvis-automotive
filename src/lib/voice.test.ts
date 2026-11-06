@@ -21,7 +21,7 @@ mock.module('./vad.ts', { namedExports: { startVad: async () => null } })
 mock.module('../config.ts', {
   namedExports: { BRIDGE_HTTP_URL: 'http://localhost:0', WAKE_BARE_NAME: false, STT_ENGINE: 'auto' },
 })
-mock.module('./localStt.ts', { namedExports: { transcribeLocal: async () => '', warmLocalStt: () => {}, sttState: { status: 'ready', progress: 1 } } })
+mock.module('./localStt.ts', { namedExports: { transcribeLocal: async () => '', transcribePcm: async () => '', transcribePcmDetail: async () => ({ text: '', rawWords: 0, cleanup: 'nothing' }), warmLocalStt: () => {}, sttState: { status: 'ready', progress: 1 } } })
 
 type Result = { transcript: string }[] & { isFinal: boolean }
 

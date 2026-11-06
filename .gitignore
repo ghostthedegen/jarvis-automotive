@@ -56,3 +56,6 @@ desktop/lib/backend/
 public/tesseract/
 # Compiled at package time by desktop/scripts/build-wake.mjs.
 desktop/wake/bin/
+
+# Fetched (pinned, hash-checked) by scripts/vendor.mjs — the voice-check model.
+public/models/

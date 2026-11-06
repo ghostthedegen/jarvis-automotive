@@ -61,6 +61,7 @@ const { createBridgeSupervisor } = require('./lib/bridge.cjs')
 const { createUpdater } = require('./lib/updater.cjs')
 const { registerGarage } = require('./lib/garage.cjs')
 const { createCredentialStore } = require('./lib/credentials.cjs')
+const { createVoiceprintStore, voiceprintDir } = require('./lib/voiceprint.cjs')
 const { normaliseApiKey, testCredential } = require('./lib/ai-setup.cjs')
 const { createWakeListener } = require('./lib/wake.cjs')
 const { createAlwaysReadyStore, applyStartWithWindows, describe, BACKGROUND_ARG } = require('./lib/always-ready.cjs')
@@ -217,6 +218,18 @@ function main() {
 
   // Self-test runs never read or write the real credential.
   const credentials = createCredentialStore({ dir: app.getPath('userData'), safeStorage, log })
+  // Voice ID's profile: per Windows user, kept across upgrades and reinstalls
+  // (lib/voiceprint.cjs). Test profiles keep their own.
+  const voiceprint = createVoiceprintStore({
+    dir: voiceprintDir({
+      appData: app.getPath('appData'),
+      userData: app.getPath('userData'),
+      appId: BUILD.appId,
+      isolated: Boolean(SELF_TEST || AR_TEST),
+    }),
+    safeStorage,
+    log,
+  })
 
   /** Restart now: refused by the updater while anything is unsaved. */
   async function restartIntoUpdate() {
@@ -776,6 +789,16 @@ function main() {
       return { ok: true, message: `Removed.${await applyCredential()}` }
     })
     ipcMain.handle('jarvis:ai-test', async (event) => (sec.isTrusted(event.senderFrame?.url ?? '', trusted) ? aiTest() : null))
+
+    // Settings → Voice ID. The profile is a voice signature, not audio; it is
+    // encrypted for this Windows user (lib/voiceprint.cjs) and never logged.
+    // The page gets it back because the comparison runs there, next to the
+    // microphone; no other window or origin is answered.
+    ipcMain.handle('jarvis:voiceprint-get', (event) => (sec.isTrusted(event.senderFrame?.url ?? '', trusted) ? voiceprint.load() : null))
+    ipcMain.handle('jarvis:voiceprint-set', (event, profile) =>
+      sec.isTrusted(event.senderFrame?.url ?? '', trusted) ? voiceprint.save(profile) : null,
+    )
+    ipcMain.handle('jarvis:voiceprint-clear', (event) => (sec.isTrusted(event.senderFrame?.url ?? '', trusted) ? voiceprint.clear() : null))
 
     // The Always Ready window's channels: answered for that window only.
     const fromSettings = (event) => !!settingsWin && !settingsWin.isDestroyed() && event.sender === settingsWin.webContents

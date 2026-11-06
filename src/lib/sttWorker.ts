@@ -31,9 +31,29 @@ env.allowLocalModels = false
 env.useBrowserCache = true
 if (env.backends.onnx.wasm) env.backends.onnx.wasm.wasmPaths = new URL('/ort/', self.location.href).href
 
-type Asr = (audio: Float32Array) => Promise<{ text?: string } | Array<{ text?: string }>>
+type Asr = (
+  audio: Float32Array,
+  options?: { max_new_tokens?: number },
+) => Promise<{ text?: string } | Array<{ text?: string }>>
 let asr: Asr | null = null
 let loading: Promise<void> | null = null
+let moonshine = false
+
+/**
+ * How many tokens Moonshine may write for a clip.
+ *
+ * transformers.js caps Moonshine at floor(seconds) × 6 tokens (the paper's
+ * guard against runaway repetition). The floor() is what hurt: any clip under
+ * a second got next to nothing and a 1.9s clip got 6 tokens, so the end of a
+ * quick command was cut off. Measured on moonshine-base with segment-length
+ * clips: "Check the battery voltage on the focus" (1.8s) came back as "Check
+ * the battery voltage on the", "What should the boost pressure be at idle?"
+ * lost "at idle", "Save it" (1.0s) came back as "Save". Same rate, rounded
+ * up, plus a few tokens of headroom for the shortest clips.
+ */
+export function moonshineTokens(samples: number, rate = 16000): number {
+  return Math.ceil((samples / rate) * 6) + 4
+}
 
 async function create(model: string, device: 'webgpu' | 'wasm') {
   // q8 on the CPU path: a quarter of the download and, measured, no loss on
@@ -51,6 +71,7 @@ async function create(model: string, device: 'webgpu' | 'wasm') {
 
 async function load(model: string, want: 'auto' | 'webgpu' | 'wasm') {
   const t0 = performance.now()
+  moonshine = /moonshine/i.test(model)
   const gpu = want !== 'wasm' && 'gpu' in navigator
   if (gpu) {
     try {
@@ -81,7 +102,7 @@ self.onmessage = async (e: MessageEvent<In>) => {
       await loading
       if (!asr) throw new Error('speech model not loaded')
       const t0 = performance.now()
-      const out = await asr(msg.audio)
+      const out = await asr(msg.audio, moonshine ? { max_new_tokens: moonshineTokens(msg.audio.length) } : undefined)
       const text = (Array.isArray(out) ? out[0]?.text : out.text) ?? ''
       post({ type: 'result', id: msg.id, text, ms: Math.round(performance.now() - t0) })
     } catch (err) {

@@ -476,3 +476,89 @@ test('claude ai: with no key it says "not configured" and sends nothing', async 
   assert.match(r.message, /not configured/)
   assert.equal(sent, false)
 })
+
+// -- the Voice ID profile store ------------------------------------------------
+
+import voiceprint from './lib/voiceprint.cjs'
+
+const profile = (over = {}) => ({
+  v: 1,
+  model: 'wespeaker-voxceleb-resnet34-LM',
+  vector: Array.from({ length: 256 }, (_, i) => Math.sin(i) / 16),
+  clips: 6,
+  threshold: 0.42,
+  enrolledAt: '2026-11-05T12:00:00.000Z',
+  ...over,
+})
+
+test('voice profile: stored encrypted, read back, deleted', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'jarvis-voice-'))
+  const store = voiceprint.createVoiceprintStore({ dir, safeStorage: fakeSafe(), log: quiet })
+  assert.deepEqual(store.load(), { encryption: true, profile: null, unreadable: false })
+  assert.equal(store.save(profile()).ok, true)
+  const onDisk = readFileSync(store.file, 'utf8')
+  assert.doesNotMatch(onDisk, /wespeaker|vector|0\.0[0-9]{3}/, 'nothing about the voice in plain text')
+  assert.deepEqual(store.load().profile, profile())
+  assert.equal(store.clear().ok, true)
+  assert.deepEqual(store.load(), { encryption: true, profile: null, unreadable: false })
+})
+
+test('voice profile: the audio path it was enrolled through is kept, and an older profile is not given one', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'jarvis-voice-'))
+  const store = voiceprint.createVoiceprintStore({ dir, safeStorage: fakeSafe(), log: quiet })
+  store.save({ ...profile(), audio: 2 })
+  assert.equal(store.load().profile.audio, 2)
+  store.save(profile())
+  assert.equal('audio' in store.load().profile, false)
+  assert.equal(store.load().profile.threshold, profile().threshold)
+})
+
+test('voice profile: no encryption, no storage; malformed profiles refused', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'jarvis-voice-'))
+  const plain = voiceprint.createVoiceprintStore({ dir, safeStorage: fakeSafe(false), log: quiet })
+  assert.equal(plain.save(profile()).ok, false)
+  assert.throws(() => readFileSync(plain.file), /ENOENT/, 'nothing written')
+  const store = voiceprint.createVoiceprintStore({ dir, safeStorage: fakeSafe(), log: quiet })
+  for (const bad of [null, profile({ v: 2 }), profile({ vector: [1, 2, 3] }), profile({ vector: new Array(256).fill(Number.NaN) }), profile({ model: '../x y' })]) {
+    assert.equal(store.save(bad).ok, false)
+  }
+  // A threshold outside the range is held to it, not trusted.
+  assert.equal(store.save(profile({ threshold: 0.05 })).ok, true)
+  assert.equal(store.load().profile.threshold, 0.25)
+})
+
+test("voice profile: another account's, a corrupt or an undecryptable file is not trusted — and not mistaken for no profile", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'jarvis-voice-'))
+  const file = path.join(dir, 'voice-profile.json')
+  const store = voiceprint.createVoiceprintStore({ dir, safeStorage: fakeSafe(), log: quiet })
+  writeFileSync(file, JSON.stringify({ v: 1, data: Buffer.from('someone else').toString('base64') }))
+  assert.deepEqual(store.load(), { encryption: true, profile: null, unreadable: true })
+  writeFileSync(file, '{not json')
+  assert.equal(store.load().unreadable, true)
+  assert.equal(store.save(profile()).ok, true)
+  const noCrypto = voiceprint.createVoiceprintStore({ dir, safeStorage: fakeSafe(false), log: quiet })
+  assert.deepEqual(noCrypto.load(), { encryption: false, profile: null, unreadable: true }, 'encryption gone with a profile stored: paused, not open')
+  assert.equal(store.clear().ok, true)
+  assert.equal(noCrypto.load().unreadable, false, 'deleted: genuinely none')
+})
+
+test('voice profile: one per-user home for the product, whatever the build is called; tests keep their own', () => {
+  const appData = 'C:\\Users\\me\\AppData\\Roaming'
+  const at = (o) => voiceprint.voiceprintDir({ appData, userData: 'U', appId: voiceprint.STABLE_APP_ID, isolated: false, ...o })
+  assert.equal(at({}), path.join(appData, 'JARVIS'))
+  assert.equal(at({ userData: path.join(appData, 'JARVIS Renamed') }), path.join(appData, 'JARVIS'), 'a renamed build finds the same profile')
+  assert.equal(at({ isolated: true, userData: 'C:\\Temp\\voice-test\\profile' }), 'C:\\Temp\\voice-test\\profile', 'a test profile never touches the real one')
+  assert.equal(at({ appId: 'ai.jarvis.automotive.updatetest', userData: 'T' }), 'T', 'the update-test channel keeps its own')
+})
+
+test('voice profile survives upgrades and reinstalls: per-user install, app data kept on uninstall, dev install replaces only the program', () => {
+  const yml = readFileSync(new URL('../electron-builder.yml', import.meta.url), 'utf8')
+  assert.match(yml, /^\s*deleteAppDataOnUninstall:\s*false\s*$/m)
+  assert.match(yml, /^\s*perMachine:\s*false\s*$/m)
+  const dev = readFileSync(new URL('./scripts/install-dev-win.mjs', import.meta.url), 'utf8')
+  assert.match(dev, /Programs\\\\JARVIS-Dev/)
+  assert.equal(dev.includes('GetFolderPath("ApplicationData")'), false, 'the dev install never resolves roaming app data')
+  assert.equal(/AppData[\\/]+Roaming|voice-profile/i.test(dev), false, 'nor names it, or the profile')
+  const builder = yml.split('\n').filter((l) => /^\s*-\s/.test(l)).join('\n')
+  assert.doesNotMatch(builder, /voice-profile/, 'no profile is ever packaged')
+})

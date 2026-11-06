@@ -218,6 +218,12 @@ function score(v: SpeechSynthesisVoice): number {
   if (n.startsWith('daniel')) s += 100
   else if (n.includes('google uk english male')) s += 85
   else if (/\b(oliver|arthur|jamie|malcolm)\b/.test(n)) s += 80
+  // The Windows en-GB male ("Microsoft George - English (United Kingdom)"),
+  // which the desktop app always has. Unranked, it scored on language alone,
+  // fell below USABLE, and the voice became whichever English voice Windows
+  // happened to list first — often a US or female voice — while the V picker
+  // had nothing to cycle.
+  else if (/\bgeorge\b/.test(n)) s += 80
   // Newer macOS en-GB male voices — casual, but serviceable.
   else if (/\b(reed|rocko|eddy)\b/.test(n)) s += 40
 
@@ -233,7 +239,7 @@ function score(v: SpeechSynthesisVoice): number {
     s -= 200
   }
   // Female-presenting names across the English sets.
-  if (/\b(flo|sandy|shelley|kate|serena|fiona|moira|karen|tessa|samantha|zoe|allison|ava|susan)\b/.test(n)) {
+  if (/\b(flo|sandy|shelley|kate|serena|fiona|moira|karen|tessa|samantha|zoe|allison|ava|susan|hazel|zira)\b/.test(n)) {
     s -= 60
   }
 
@@ -356,6 +362,19 @@ function shape(text: string): string {
       .replace(/https?:\/\/[^\s]*[^\s.,;:!?)\]]/g, '')
       .replace(/[*_`#>]+/g, '')
       .replace(/^\s*[-•]\s+/gm, '')
+      // A line that ends without punctuation — a list item, a heading — is
+      // still the end of a thought. Collapsing the newline to a space ran it
+      // straight into the next line as one long monotone clause; a full stop
+      // gives it the falling pitch and the pause a reader would give it.
+      .replace(/(\S)(?<![.,;:!?]["'”’)\]]*)[ \t]*\r?\n\s*/g, '$1. ')
+      // Dashes are how models mark an aside, but the OS voices read straight
+      // through them with no break. A comma gets the pause. A numeric range
+      // ("10–15 psi") is read as one ("ten to fifteen") rather than paused.
+      .replace(/(\d)\s*–\s*(?=\d)/g, '$1 to ')
+      .replace(/\s*[—–]\s*/g, ', ')
+      .replace(/^[\s,]+/, '')
+      .replace(/,\s*([.,!?;:])/g, '$1')
+      .replace(/([.!?;:])\s*,/g, '$1')
       // The vocative wants its comma — that small beat before "sir" does most
       // of the characterisation. Anchored to a following pause or end of line
       // so the honorific is left alone: "Sir Isaac Newton" is not a vocative.
