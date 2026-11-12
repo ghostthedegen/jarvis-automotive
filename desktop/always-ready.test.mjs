@@ -159,6 +159,59 @@ test('always ready: a wake still on its way after Stop Listening, or from a repl
   await w.stop()
 })
 
+test('always ready: the microphone counts as released only when the listener says so', async () => {
+  const { spawned, spawnImpl } = fakeListener()
+  const w = createWakeListener({ exePath: 'x', spawnImpl, log: quiet })
+  w.start()
+  w.pause('window')
+  let released = false
+  const waiting = w.micReleased(5000).then(() => {
+    released = true
+  })
+  await tick()
+  assert.equal(released, false, 'told to pause is not the same as having stopped')
+  spawned[0].say({ event: 'paused' })
+  await waiting
+  assert.equal(released, true)
+  await w.micReleased(5000) // already released: resolves at once
+})
+
+test('always ready: a hung listener is ended, so it cannot keep the microphone from the window', async () => {
+  const { spawned, spawnImpl } = fakeListener()
+  const w = createWakeListener({ exePath: 'x', spawnImpl, log: quiet })
+  w.start()
+  w.pause('window')
+  await w.micReleased(5) // never acknowledged
+  assert.equal(spawned[0].killed, true)
+  assert.equal(w.running(), false, 'nothing is left holding it')
+})
+
+test('always ready: the claim waits for the hung listener to be gone, not just told to go', async () => {
+  const { spawned, spawnImpl } = fakeListener()
+  const w = createWakeListener({ exePath: 'x', spawnImpl, log: quiet })
+  w.start()
+  w.pause('window')
+  spawned[0].kill = () => {
+    spawned[0].killed = true // exits later, as a real process does
+  }
+  let released = false
+  const waiting = w.micReleased(1, 5000).then(() => {
+    released = true
+  })
+  await new Promise((r) => setTimeout(r, 15))
+  assert.equal(spawned[0].killed, true)
+  assert.equal(released, false, 'still running, so still waiting')
+  spawned[0].emit('exit', null, 'SIGTERM')
+  await waiting
+  assert.equal(released, true)
+})
+
+test('always ready: with no listener running there is nothing to wait for', async () => {
+  const { spawnImpl } = fakeListener()
+  const w = createWakeListener({ exePath: 'x', spawnImpl, log: quiet })
+  await w.micReleased(5000)
+})
+
 test('always ready: microphone problems are states, not crashes', () => {
   const { spawned, spawnImpl } = fakeListener()
   const w = createWakeListener({ exePath: 'x', spawnImpl, log: quiet })
@@ -272,7 +325,7 @@ test('always ready: start with Windows runs this JARVIS.exe, in the tray, and is
     getLoginItemSettings: () => ({ openAtLogin: on }),
   }
   assert.equal(ready.applyStartWithWindows(app, true), true)
-  assert.deepEqual(calls[0], { path: process.execPath, args: ['--background'], openAtLogin: true })
+  assert.deepEqual(calls[0], { path: process.execPath, args: ['--background'], openAtLogin: true, enabled: true })
   assert.equal(ready.applyStartWithWindows(app, false), true)
   assert.equal(calls[1].openAtLogin, false)
 })

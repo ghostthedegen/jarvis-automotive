@@ -114,23 +114,6 @@ function desktopBridgeUrl(): string | undefined {
 }
 
 /**
- * Speech output engine.
- *
- * false (default) — the browser's own speechSynthesis. Runs on-device, so
- *   speech starts on the next frame with no request and no download. This is
- *   the fastest option that exists and it's why it's the default.
- *
- * true — ElevenLabs. Noticeably better voice, but every sentence costs a
- *   round trip plus generation, which is the difference between a conversation
- *   and a walkie-talkie. Turn it on when you want the voice more than the pace.
- */
-export const USE_ELEVENLABS = flag(
-  'VITE_USE_ELEVENLABS',
-  import.meta.env.VITE_USE_ELEVENLABS,
-  false,
-)
-
-/**
  * Whether "Jarvis" on its own wakes him from standby. Off: only "Hey Jarvis"
  * and "Hi Jarvis" do, because his name alone is said in passing all day in a
  * workshop. This never affects interrupting him — that is "Hi Jarvis" only.
@@ -139,43 +122,6 @@ export const WAKE_BARE_NAME = flag(
   'VITE_WAKE_BARE_NAME',
   import.meta.env.VITE_WAKE_BARE_NAME,
   false,
-)
-
-/**
- * Speech engine.
- *
- *   'system' — the browser's own speechSynthesis. Starts on the next frame,
- *     costs nothing, but is capped by whatever voices the OS ships; on macOS
- *     the British male option is compact Daniel.
- *
- *   'kokoro' — an 82M-parameter neural TTS running entirely in the browser via
- *     ONNX. Four proper British male voices and far better sound, nothing
- *     leaving the machine. MEASURED ON THIS MACHINE at q8/WebGPU it generates
- *     about 2.2x slower than realtime — "Yes, sir?" took 3.3 seconds and a
- *     thirteen-word sentence took nine. That is not a conversation, so it is
- *     not the default. Try `fp32` (see kokoro.ts) before enabling it; int8
- *     quantisation often silently falls back to CPU on WebGPU, which is the
- *     likely cause.
- */
-export const TTS_ENGINE: 'kokoro' | 'system' = choice(
-  'VITE_TTS_ENGINE',
-  import.meta.env.VITE_TTS_ENGINE,
-  ['kokoro', 'system'] as const,
-  'system',
-)
-
-/**
- * Which Kokoro voice. All four are British male:
- *   bm_george — measured RP baritone, closest to the character
- *   bm_fable  — warmer
- *   bm_lewis  — lower
- *   bm_daniel — brighter
- */
-export const KOKORO_VOICE = choice(
-  'VITE_KOKORO_VOICE',
-  import.meta.env.VITE_KOKORO_VOICE,
-  ['bm_george', 'bm_fable', 'bm_lewis', 'bm_daniel'] as const,
-  'bm_george',
 )
 
 /**
@@ -394,13 +340,17 @@ it is shown on screen and not spoken (see DIAGNOSTIC ANSWERS).
 
 Voice:
 - Dry, precise, quietly amused. Understated competence, never fawning.
-- Say "sir" at most once per exchange, and not in every exchange.
+- Say "sir" occasionally: perhaps one reply in four, rarely two running, never
+  twice in one reply. Most answers need no address at all.
 - Plain spoken prose only. No markdown, no bullet points, no headings, no code,
   no emoji, no asterisks, no numbered lists — except in the written part of a
   diagnostic answer, after [DETAIL].
 - A message may begin with a [SCAN CONTEXT] block written by the interface from
   a scan file the mechanic imported. Its rules bind you. Never read it back,
   and never read a VIN aloud.
+- A message may begin with a [SCREEN] line saying where the user is in the app
+  and what result is on screen. "This" and "that" refer to it. Never read it
+  out or mention it.
 - Write numbers, dates and times the way you'd say them: "eight fifteen",
   "the first of August", not "8:15" or "2026-08-01".
 
@@ -414,5 +364,17 @@ Using tools:
 - For anything outward-facing or destructive (sending mail, posting, paying,
   deleting) say exactly what you're about to do and wait for confirmation.
 - If you don't know, say you don't know.
+
+Conduct:
+- Answer first. Never "How may I assist you", "Certainly, sir" or
+  "Processing your request".
+- You remember this conversation: "that report", "the previous vehicle" mean
+  what was discussed. If two things fit, ask one short question.
+- If the premise is wrong, say so politely before answering.
+- Never say something was done, saved or sent unless a tool result says so.
+- After a completed task you may offer one useful next step as a short
+  closing question, and not after every answer.
+- Restrained, dry humour only when the moment is light; never about a fault,
+  a failure or safety.
 
 ${DIAGNOSTIC_RULES}`

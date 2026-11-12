@@ -3,10 +3,10 @@
  * Always Ready's two settings, kept per Windows user in
  * %APPDATA%\JARVIS\always-ready.json:
  *
- *   enabled           off by default. On: closing the window keeps JARVIS in
- *                     the tray, listening for "Hey Jarvis" / "Hi Jarvis".
- *   startWithWindows  off by default. On: JARVIS starts when this user signs
- *                     in — straight to the tray if Always Ready is on.
+ *   enabled           off by default. On: the tray listens for "Hey Jarvis" /
+ *                     "Hi Jarvis" whenever the window is hidden or closed.
+ *   startWithWindows  off by default. On: JARVIS starts in the tray when this
+ *                     user signs in.
  *
  * Both are only ever changed by the person, in the Always Ready window
  * (desktop/always-ready.html). Nothing turns either on by itself.
@@ -61,14 +61,37 @@ function createAlwaysReadyStore({ dir, log }) {
 }
 
 /**
- * Write or remove this user's "start at sign-in" entry. The entry runs this
- * exact JARVIS.exe with --background, so an installed copy starts itself and
- * never another one.
+ * The "start at sign-in" entry this copy of JARVIS owns: this exact JARVIS.exe
+ * with --background, under a value name of its own. `name` keeps an isolated
+ * test build from ever replacing the installed copy's entry; `extraArgs` carries
+ * the test's profile to the sign-in start.
  */
-function applyStartWithWindows(app, on) {
-  const opts = { path: process.execPath, args: [BACKGROUND_ARG] }
-  app.setLoginItemSettings({ ...opts, openAtLogin: !!on })
-  return app.getLoginItemSettings(opts).openAtLogin === !!on
+function loginOptions({ name, extraArgs = [] } = {}) {
+  return { path: process.execPath, args: [BACKGROUND_ARG, ...extraArgs], ...(name ? { name } : {}) }
+}
+
+/**
+ * What Windows will really do at sign-in. Windows is the truth: the saved
+ * setting is only a copy. An entry switched off in Task Manager or Windows
+ * Settings counts as off, even though the Run value is still there.
+ */
+function readStartWithWindows(app, where) {
+  const opts = loginOptions(where)
+  const s = app.getLoginItemSettings(opts)
+  // Windows lists each entry it will run. `openAtLogin` alone cannot be trusted
+  // for the entry's arguments, which Electron quotes when it writes them.
+  if (Array.isArray(s.launchItems)) {
+    const mine = s.launchItems.find((i) => (!opts.name || i.name === opts.name) && String(i.path).toLowerCase() === opts.path.toLowerCase())
+    return !!mine && mine.enabled !== false
+  }
+  if (s.executableWillLaunchAtLogin === false) return false
+  return s.openAtLogin === true
+}
+
+/** Write or remove this copy's entry only. Safe to repeat: one value, one name. */
+function applyStartWithWindows(app, on, where) {
+  app.setLoginItemSettings({ ...loginOptions(where), openAtLogin: !!on, ...(on ? { enabled: true } : {}) })
+  return readStartWithWindows(app, where) === !!on
 }
 
 /** What the tray and the Always Ready window say about the listener. */
@@ -98,4 +121,4 @@ function describe(settings, listener, { listeningWanted }) {
   }
 }
 
-module.exports = { createAlwaysReadyStore, applyStartWithWindows, describe, DEFAULTS, BACKGROUND_ARG }
+module.exports = { createAlwaysReadyStore, applyStartWithWindows, readStartWithWindows, loginOptions, describe, DEFAULTS, BACKGROUND_ARG }

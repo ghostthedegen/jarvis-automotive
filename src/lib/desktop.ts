@@ -30,12 +30,26 @@ export type DesktopApi = {
   /** The installed app's updater (desktop/lib/updater.cjs). */
   updates?: DesktopUpdates
   /** Always Ready's wake phrase, heard by the desktop app (desktop/lib/wake.cjs). */
+  voice?: {
+    warm: () => Promise<boolean>
+    speak: (id: number, text: string) => Promise<{ ok: true; samples: Float32Array; ms: number } | { ok: false; reason: 'failed' | 'cancelled' | 'rejected' }>
+    cancel: (id?: number) => Promise<boolean>
+  }
   alwaysReady?: {
     onWake: (fn: () => void) => () => void
     /** This page's voice loop holds the microphone (true) or released it. Older builds lack it. */
     voiceActive?: (on: boolean) => void
+    /** About to open the microphone: resolves once the background listener has let go. */
+    claimMic?: () => Promise<boolean>
     /** This page heard "Hi Jarvis" itself: show the window if it is hidden. */
     pageWake?: () => void
+    /** The window went to the tray (false) or came back (true). Older builds lack it. */
+    onWindowVisible?: (fn: (visible: boolean) => void) => () => void
+  }
+  /** Settings → Start JARVIS with Windows. Older builds lack it. */
+  startup?: {
+    get: () => Promise<{ enabled: boolean; alwaysReady: boolean } | null>
+    set: (on: boolean) => Promise<{ enabled: boolean; alwaysReady: boolean; error: string } | null>
   }
   /** Quit completely (wake listener and backend too). Refused unless confirmed while work is unsaved or Always Ready is on. */
   exit?: (confirmed?: boolean) => Promise<{ ok: boolean; unsaved: string[]; alwaysReady?: boolean } | null>

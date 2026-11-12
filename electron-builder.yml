@@ -28,10 +28,13 @@ files:
   - desktop/always-ready-preload.cjs
   - desktop/lib/*.cjs
   - desktop/lib/backend/*.mjs
+  - desktop/voices/bm_george.bin
   - desktop/build-info.json
   - desktop/build/icon.ico
   - desktop/build/icon.png
   - dist/**/*
+  # A recording of the film character's voice, unlicensed: never shipped.
+  - "!dist/audio/boot-music.mp3"
   - "!node_modules/**/*"
 asar: true
 # Always Ready's wake listener (desktop/wake/, compiled by build-wake.mjs) is a
@@ -40,6 +43,10 @@ asar: true
 extraResources:
   - from: desktop/wake/bin/JarvisWake.exe
     to: wake/JarvisWake.exe
+  # JARVIS's voice (desktop/scripts/bundle-voice.mjs): the model and the native
+  # runtime, which cannot run from inside the asar.
+  - from: desktop/voice-build
+    to: voice
 # Publishing is CI's job (.github/workflows/release.yml), with a signed
 # manifest electron-builder does not produce. Never from a developer machine.
 publish: null

@@ -66,7 +66,7 @@ const running = ps(
   "Get-Process JARVIS -ErrorAction SilentlyContinue | Where-Object { $_.Path -like '*JARVIS-Dev*' } | Measure-Object | % Count; exit 0",
 )
 if (running !== '0') {
-  console.error('JARVIS (Dev) is running. Close it and run this again.')
+  console.error('JARVIS (Dev) is running. Choose Exit JARVIS in its tray menu, then run this again.')
   process.exit(1)
 }
 
@@ -87,6 +87,9 @@ const config = {
     node: process.execPath,
     writes: process.argv.includes('--writes'),
   },
+  // Ready at every sign-in: registered once, by the app, on its first run.
+  // After that "Start JARVIS with Windows" in Settings is the only control.
+  startWithWindowsOnFirstRun: true,
 }
 writeFileSync(path.join(install, 'resources', 'jarvis-desktop.json'), JSON.stringify(config, null, 2))
 console.log(`installed to ${installWin}`)

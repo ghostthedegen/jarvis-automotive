@@ -198,9 +198,9 @@ cloud if you switch to one.
   completely: the window, the AI backend and the Always Ready listener all
   stop, and the microphone is released, so "Hey Jarvis" cannot reopen it until
   JARVIS is started again. If anything is unsaved, it asks first and names it.
-  - **Close the window (✕) instead** to keep JARVIS in the tray, still
-    listening for "Hey Jarvis" when Always Ready is on.
-  - The tray menu's **Quit Completely** does the same as Exit.
+  - **Close the window (✕) instead** to hide JARVIS in the tray. It keeps
+    running, and listens for "Hey Jarvis" when Always Ready is on.
+  - The tray menu's **Exit JARVIS** does the same as Exit.
 - **The "Claude AI" status** reports two separate things: whether the AI
   backend is connected, and whether Claude can answer through it (the
   backend's `/health` `ai`). It reads:
@@ -227,23 +227,29 @@ starts the backend, and updates the status the moment it connects.
 
 ## Always Ready ("Hey Jarvis" with the window closed)
 
-Optional, **off until turned on** (tray icon → Settings…, or the settings
-window it opens). With it on:
+The ✕ always hides JARVIS in the notification area, with or without Always
+Ready: the window, conversation and AI backend stay, so coming back is instant
+and the loading screen does not replay. Only **Exit JARVIS** ends the program.
 
-- Closing the window leaves JARVIS in the notification area. The window, the
-  interface and the AI backend are closed and their memory is given back; only
-  a small listener keeps running.
-- Saying **"Hey Jarvis"** or **"Hi Jarvis"** opens JARVIS, which plays its
-  ignition sequence and answers "Yes, sir?". If the window is already open, the
-  window is brought forward and its own voice interface starts listening. A
-  second window is never opened. **"Jarvis" on its own never wakes it.**
+Always Ready is optional and **off until turned on** (tray icon → Settings…, or
+Settings → Start JARVIS with Windows). With it on:
+
+- While the window is hidden, the page lets go of the microphone and a small
+  listener takes it. It hands back when the window returns, so only one of them
+  listens at a time.
+- Saying **"Hey Jarvis"** or **"Hi Jarvis"** brings JARVIS back and it answers
+  "Yes, sir?". After a sign-in start there is no window yet, so the first wake
+  opens one and plays the start-up sequence. A second window is never opened.
+  **"Jarvis" on its own never wakes it.**
 - The tray menu shows the listening status and has **Open JARVIS**,
-  **Stop/Start Listening**, **Settings…** and **Quit Completely**. Quit Completely
-  ends the listener and backend and releases the microphone.
-- **Start with Windows** is a separate setting, also off by default. It adds a
-  per-user sign-in entry (`HKCU\…\Run`, no administrator rights) that starts
-  `JARVIS.exe --background`: tray only, with no window and no backend until a
-  wake.
+  **Stop/Start Listening**, **Settings…** and **Exit JARVIS**. Exit JARVIS ends
+  the listener and backend and releases the microphone.
+- **Start JARVIS with Windows** adds a per-user sign-in entry (`HKCU\…\Run`, no
+  administrator rights) that starts `JARVIS.exe --background`: tray only, with
+  no window, no backend and no loading screen until it is asked for. Windows is
+  the source of truth for the switch, so an entry disabled in Task Manager reads
+  as off. `desktop:install-dev` turns it on once, at the development build's
+  first run. An isolated test build uses an entry of its own.
 
 ### How it works
 
@@ -251,7 +257,8 @@ window it opens). With it on:
 |---|---|
 | `desktop/wake/JarvisWake.cs` → `resources/wake/JarvisWake.exe` | The listener: a 25 KB .NET Framework 4.8 program compiled at pack time with the `csc.exe` that ships with Windows. It uses **Windows' own on-device speech recogniser** (`Windows.Media.SpeechRecognition`, the OneCore engine) with a fixed list of phrases: the two wake phrases plus decoys such as "Jarvis", "Okay Jarvis", "Hey Travis" and "Hey Charlie". It falls back to the older SAPI desktop recogniser. It prints one JSON line per event and nothing else. |
 | `desktop/lib/wake.cjs` | `createWakeListener`: runs exactly one listener and parses its lines. It acts only on "hey jarvis" or "hi jarvis", with a 4-second cooldown. It restarts a crashed listener with backoff and gives up after 6 crashes in 10 minutes. It pauses while the PC is locked or asleep, and the listener releases the microphone during a pause. |
-| `desktop/main.cjs` | Tray, close-to-tray, single instance, `openWindow` (never a second window), sign-in start, and Quit Completely. |
+| `desktop/lib/window-control.cjs` | What the ✕, the tray and the microphone hand-over do: tested without Electron. |
+| `desktop/main.cjs` | Wires those to the real window, tray and listener; single instance, sign-in start and Exit JARVIS. |
 | `desktop/always-ready.*` | The small settings window: status, the two switches, the privacy note, and a button for Windows' microphone settings. |
 | `src/App.tsx` (`jarvis:wake`) | The page's side: from the ignition screen it powers up and then answers; from standby it answers at once. |
 
@@ -422,3 +429,13 @@ The development build is unchanged: WSL mode, your Claude Code login.
   (`127.0.0.1` and `localhost` both verified).
 * The dev build and an installed production build share `%APPDATA%\JARVIS`
   (settings, history, logs).
+
+## JARVIS's voice
+
+One voice, generated on this PC: Kokoro-82M, speaker `bm_george`, in its own
+utility process on the native ONNX runtime (`desktop/voice-engine/`, controlled
+by `desktop/lib/voice.cjs`). `desktop/scripts/bundle-voice.mjs` assembles it at
+package time, pinned by revision and SHA-256; the model and runtime go in
+`resources\voice`, with licences in `THIRD-PARTY-NOTICES.txt` and `licenses\`.
+The engine process blocks its own network access. If it fails, the Windows
+voice speaks until JARVIS next starts.

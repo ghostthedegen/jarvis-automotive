@@ -395,7 +395,9 @@ function matchTidy(t: string, pending: boolean): GarageCommand | null {
       ? { kind: 'action', action: { type: 'search_purchases', customer: ref } }
       : { kind: 'action', action: { type: 'show_history', customer: ref } }
   }
-  if ((m = /^(?:show|list|get|display)(?: me)? (.+?)(?:'s|s') (purchases|purchase history|history|records|vehicles)$/i.exec(t))) {
+  // …and "open James Wilson's vehicle", "pull up Sam Patel's record": the
+  // customer's own record, with their vehicles and history, in Garage Records.
+  if ((m = /^(?:show|list|get|display|open|pull up|bring up)(?: me)? (.+?)(?:'s|s') (purchases|purchase history|history|records?|vehicles?|cars?|vans?)$/i.exec(t))) {
     const ref = customerRef(m[1])
     if (!ref) return null
     return m[2].toLowerCase().startsWith('purchase')

@@ -52,6 +52,15 @@ function createWakeListener({ exePath, args = [], spawnImpl = spawn, log, onWake
   const crashes = []
   let retryTimer = null
   let lastWake = 0
+  /** The listener has confirmed it stopped its recogniser and let go of the microphone. */
+  let pausedAck = false
+  let releaseWaiters = []
+
+  const flushReleased = () => {
+    const waiting = releaseWaiters
+    releaseWaiters = []
+    for (const fn of waiting) fn()
+  }
 
   const set = (next, extra = {}) => {
     const s = { ...state, ...extra, state: next }
@@ -79,6 +88,8 @@ function createWakeListener({ exePath, args = [], spawnImpl = spawn, log, onWake
         if (!pauses.size) set('listening', { detail: '' })
         break
       case 'paused':
+        pausedAck = true
+        flushReleased()
         set('paused', { detail: [...pauses].join(', ') })
         break
       case 'mic':
@@ -118,6 +129,7 @@ function createWakeListener({ exePath, args = [], spawnImpl = spawn, log, onWake
     retryTimer = null
     if (!wanted || child) return
     set('starting', { device: '', detail: '' })
+    pausedAck = false
     let proc
     let gone = false
     try {
@@ -156,6 +168,8 @@ function createWakeListener({ exePath, args = [], spawnImpl = spawn, log, onWake
       if (gone) return
       gone = true
       if (child === proc) child = null
+      pausedAck = false
+      flushReleased()
       if (!wanted) {
         set('off', { device: '', detail: '' })
         return
@@ -231,14 +245,47 @@ function createWakeListener({ exePath, args = [], spawnImpl = spawn, log, onWake
     pause(reason) {
       const had = pauses.size
       pauses.add(String(reason))
-      if (!had) send('pause')
+      if (!had) {
+        pausedAck = false
+        send('pause')
+      }
       if (child) set('paused', { detail: [...pauses].join(', ') })
+    },
+
+    /**
+     * Resolves once a paused listener has really let go of the microphone (or
+     * there is none). A listener that does not answer in time is ended, so it
+     * cannot go on holding the microphone; its exit is what resolves this, and
+     * it comes back paused (--paused). `exitMs` is the last resort, if Windows
+     * never reports the exit: the window must not wait for ever.
+     */
+    micReleased(timeoutMs = 1000, exitMs = 2000) {
+      if (!child || !pauses.size || pausedAck) return Promise.resolve()
+      return new Promise((resolve) => {
+        const proc = child
+        let timer = setTimeout(() => {
+          log.warn('always ready: the listener did not release the microphone in time; ending it')
+          try {
+            proc.kill()
+          } catch {
+            /* already gone */
+          }
+          timer = setTimeout(resolve, exitMs)
+          timer.unref?.()
+        }, timeoutMs)
+        timer.unref?.()
+        releaseWaiters.push(() => {
+          clearTimeout(timer)
+          resolve()
+        })
+      })
     },
 
     resume(reason) {
       if (!pauses.delete(String(reason)) || pauses.size) return
       // The listener rebinds the microphone from scratch: after sleep it may
       // be a different device, or the same one with a reset driver.
+      pausedAck = false
       send('resume')
       if (child) set('starting', { detail: 'resuming' })
     },

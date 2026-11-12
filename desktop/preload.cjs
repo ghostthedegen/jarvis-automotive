@@ -33,6 +33,12 @@ contextBridge.exposeInMainWorld(
     bridgeKey: () => ipcRenderer.invoke('jarvis:bridge-key'),
     openExternal: (url) => ipcRenderer.invoke('jarvis:open-external', String(url)),
     log: (level, message) => ipcRenderer.send('jarvis:log', String(level), String(message)),
+    /** JARVIS's voice (desktop/lib/voice.cjs), generated on this PC. */
+    voice: Object.freeze({
+      warm: () => ipcRenderer.invoke('jarvis:voice-warm'),
+      speak: (id, text) => ipcRenderer.invoke('jarvis:voice-speak', Number(id), String(text)),
+      cancel: (id) => ipcRenderer.invoke('jarvis:voice-cancel', id === undefined ? undefined : Number(id)),
+    }),
     /** Garage records, kept on this PC (desktop/lib/garage.cjs). */
     garage: Object.freeze({
       call: (op, args) => ipcRenderer.invoke('jarvis:garage', String(op), args && typeof args === 'object' ? args : {}),
@@ -62,8 +68,19 @@ contextBridge.exposeInMainWorld(
        * stands down: two recognisers on one microphone fought over it.
        */
       voiceActive: (on) => ipcRenderer.send('jarvis:voice-active', on === true),
+      /** About to open the microphone: resolves once the background listener has let go of it. */
+      claimMic: () => ipcRenderer.invoke('jarvis:mic-claim'),
       /** The page heard "Hi Jarvis" itself: bring the window forward if it is hidden. */
       pageWake: () => ipcRenderer.send('jarvis:page-wake'),
+      /**
+       * fn(false) when the window goes to the tray: stop using the microphone,
+       * the tray listener takes it. fn(true) when it is back. Returns an unsubscribe.
+       */
+      onWindowVisible: (fn) => {
+        const listener = (_event, visible) => fn(visible === true)
+        ipcRenderer.on('jarvis:window-visible', listener)
+        return () => ipcRenderer.removeListener('jarvis:window-visible', listener)
+      },
     }),
     /**
      * Exit JARVIS: quit completely, the wake listener and backend included.
@@ -71,6 +88,11 @@ contextBridge.exposeInMainWorld(
      * or Always Ready is on and it was not confirmed; pass true to go anyway.
      */
     exit: (confirmed) => ipcRenderer.invoke('jarvis:exit', confirmed === true),
+    /** Settings → Start JARVIS with Windows: what Windows really has, not a saved guess. */
+    startup: Object.freeze({
+      get: () => ipcRenderer.invoke('jarvis:startup-get'),
+      set: (on) => ipcRenderer.invoke('jarvis:startup-set', on === true),
+    }),
     /** Close the window to the tray, as its X does: Always Ready keeps listening. */
     closeToTray: () => ipcRenderer.invoke('jarvis:close-window'),
     /** Settings → Claude AI. The key goes in once and never comes back out. */

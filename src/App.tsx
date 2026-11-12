@@ -4,25 +4,34 @@ import { Hud } from './ui/Hud'
 import { Boot } from './ui/Boot'
 import { Ignition } from './ui/Ignition'
 import { Diagnostics } from './ui/Diagnostics'
-import { InputDeck } from './ui/InputDeck'
+import { Presence } from './ui/Presence'
 import { Shell } from './ui/Shell'
 import { ScanWorkspace } from './ui/ScanWorkspace'
 import { GarageRecords, pickReceiptFile } from './ui/GarageRecords'
 import { proposeFromModel, runCommand, useGarage } from './garageStore'
 import { matchGarageCommand, type GarageCommand } from './lib/garage/commands'
-import { useScan, takeContext, forgetContext } from './scanStore'
+import { useScan, takeContext, forgetContext, activeCase } from './scanStore'
+import { followGarage, useAssistant } from './assistantStore'
+import { newRequestId, progressLabel } from './lib/assistant/lifecycle'
+import { buildResult, errorResult, garageResult, newResultId, type Result } from './lib/assistant/blocks'
+import { currentView, useNav } from './navStore'
+import { makeScreenTracker, screenNote } from './lib/assistant/screen'
+import { deckShown } from './lib/assistant/layout'
+import { matchDisplayCommand, type DisplayCommand } from './lib/assistant/displayCommands'
+import { findLast, matchesTarget, search } from './lib/assistant/library'
+import { createWalker, type Walker } from './lib/assistant/walkthrough'
+import { setControls } from './lib/assistant/controls'
 import { Lightbox } from './ui/Visuals'
 import { useStore } from './store'
 import { startVoice, type Voice, type VoiceMode } from './lib/voice'
-import { createSpeaker, cycleVoice, currentVoiceName, audible, setVoiceOutput } from './lib/tts'
+import { createSpeaker, currentVoiceName, audible, setVoiceOutput, cancelAllSpeech, playIntro, voiceOutputOn } from './lib/tts'
 import { EXPAND_PROMPT, detailRequest, makeDetailTracker, makeSpokenFilter, speakable } from './lib/answer'
 import * as sfx from './lib/sfx'
 import * as music from './lib/music'
 import * as hands from './lib/hands'
 import { listenForClap } from './lib/clap'
 import * as camera from './lib/camera'
-import * as kokoro from './lib/kokoro'
-import { TTS_ENGINE } from './config'
+import * as voiceEngine from './lib/voiceEngine'
 import { forTool, attention } from './lib/fillers'
 import {
   ask,
@@ -100,6 +109,8 @@ const DUPLICATE_MS = 2500
 
 /** Which answer-detail setting the model has been told, per conversation. */
 const detailTold = makeDetailTracker()
+/** What is on screen, told to JARVIS when it changes (screen.ts: places and result kinds, never customer details). */
+const screenTold = makeScreenTracker()
 
 export default function App() {
   const store = useStore
@@ -140,7 +151,6 @@ export default function App() {
   /** The window the current listen was opened with, so hearing the user can
    *  restart it rather than letting it run out mid-question. */
   const idleWindow = useRef(AWAIT_SPEECH_MS)
-  const voicePoll = useRef<ReturnType<typeof setInterval> | null>(null)
   /** Typed while he was talking; sent the moment he finishes. */
   const queued = useRef('')
   /** The last utterance handed to respond(), for refusing a repeat of it. */
@@ -171,16 +181,62 @@ export default function App() {
     idleTimer.current = null
   }
 
+  /** The window is hidden in the tray (jarvis:window-visible). */
+  const inTray = useRef(false)
+  const backFromTrayAt = useRef(0)
+
   const silence = () => {
     speaker.current?.cancel()
     speaker.current = null
+  }
+
+  // -- the assistant HUD ------------------------------------------------------
+
+  /**
+   * The current task stopped short: cut off, stood down, or abandoned. Told to
+   * the HUD so it stops showing work that is no longer happening.
+   */
+  const cancelTask = () => {
+    const a = useAssistant.getState()
+    const t = a.lifecycle.task
+    if (t) a.emit({ type: 'cancelled', requestId: t.requestId, at: Date.now() })
+  }
+
+  /**
+   * "Walk me through it". Each stop is spoken on its own speaker, held in
+   * speaker.current like any answer, so "Hi Jarvis", Space and Escape cut it
+   * off exactly as they cut off an answer, and the reactor follows its level.
+   */
+  const walkerRef = useRef<Walker | null>(null)
+  // Made once, on the first render; its callbacks only read refs and stores.
+  if (!walkerRef.current) walkerRef.current = createWalker({
+      speak: (text) => {
+        const spk = createSpeaker()
+        speaker.current = spk
+        clearIdle()
+        store.getState().setPhase('speaking')
+        spk.push(text)
+        return { done: spk.end(), cancel: () => spk.cancel() }
+      },
+      voice: () => voiceOutputOn() && !inTray.current,
+      onChange: (w) => useAssistant.getState().setWalk(w),
+      onEnd: () => afterSpeech(),
+      onRelease: () => afterSpeech(),
+    })
+  const walker = walkerRef as { current: Walker }
+  /** A walk-through is open (playing or paused). */
+  const walking = () => {
+    const w = walker.current.state()
+    return !!w && w.status !== 'done'
   }
 
   const goDormant = () => {
     // Half a command from start-up belongs to that conversation only.
     clearBootPrefix()
     clearIdle()
+    walker.current.interrupted()
     silence()
+    if (isBusy(store.getState().phase)) cancelTask()
     turn.current++
     const s = store.getState()
     // A message waiting for him to finish speaking is still the user's.
@@ -229,6 +285,21 @@ export default function App() {
     armIdle()
   }
 
+  /**
+   * He has finished speaking something that was not a model answer (a display
+   * command's line, a walk-through): the same as the end of an answer — a
+   * question typed while he spoke goes now, otherwise he listens.
+   */
+  const afterSpeech = () => {
+    speaker.current = null
+    const next = queued.current
+    queued.current = ''
+    if (next) {
+      inputSource.current = 'chat'
+      void respond(next)
+    } else listen(store.getState().followUpMs)
+  }
+
   // -- one turn -------------------------------------------------------------
 
   /**
@@ -259,8 +330,8 @@ export default function App() {
     const s = store.getState()
     let line: string
     try {
-      // A registration is spelled back only by a voice on this machine.
-      line = await runCommand(cmd, inputSource.current, pickReceiptFile, { readBack: currentVoiceName() !== 'ElevenLabs' })
+      // Every word he says is generated on this machine, so a registration can be spelled back.
+      line = await runCommand(cmd, inputSource.current, pickReceiptFile, { readBack: true })
     } catch (err) {
       console.error('[garage] command failed:', (err as Error)?.name ?? 'error')
       line = 'Garage records could not do that, sir.'
@@ -294,6 +365,184 @@ export default function App() {
     return line
   }
 
+  /** The result on the stage, else the newest one. */
+  const resultInView = (): Result | null => {
+    const a = useAssistant.getState()
+    return a.results.find((r) => r.id === a.currentId) ?? a.results[0] ?? null
+  }
+
+  /** Start a walk-through of a result. Returns what to say when there is nothing to walk. */
+  const startWalk = (r: Result | null): string => {
+    if (!r) return 'There is nothing on screen to walk through, sir.'
+    useAssistant.getState().present(r.id)
+    if (!walker.current.start(r)) return 'There is nothing in it to walk through, sir.'
+    return ''
+  }
+
+  /**
+   * "Go to sleep": stand down, let the core settle, then close to the tray —
+   * the window's own close, so Always Ready and the tray behave exactly as for
+   * the X button. In the browser there is no tray; he only stands down.
+   */
+  const goToSleep = () => {
+    walker.current.dismiss()
+    goDormant()
+    const a = useAssistant.getState()
+    const close = desktop()?.closeToTray
+    if (!close) return
+    a.setSleeping(true)
+    const reduced = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+    setTimeout(() => {
+      void close().then((ok) => {
+        if (!ok) useAssistant.getState().setSleeping(false)
+      })
+    }, reduced ? 0 : 600)
+  }
+
+  /**
+   * A request about what is on screen (lib/assistant/displayCommands), done
+   * here against the results themselves. Nothing goes to the model; on the
+   * bridge it is told afterwards, the way a locally opened site is.
+   */
+  const answerDisplay = (cmd: DisplayCommand, said: string, requestId: string) => {
+    const s = store.getState()
+    const a = useAssistant.getState()
+    const current = a.results.find((r) => r.id === a.currentId) ?? null
+    let line = ''
+    let shown: Result | null = null
+    let listenAfter = true
+    // What was said goes in the conversation before anything it starts.
+    s.pushTurn({ id: newId(), role: 'user', text: said })
+
+    // Results are presented on Home or in Automotive; a full page (Library,
+    // Settings) makes way for them.
+    const toStage = () => {
+      if (!deckShown(useNav.getState().area)) useNav.getState().go('home')
+    }
+
+    switch (cmd.kind) {
+      case 'navigate':
+        useNav.getState().go(cmd.area, cmd.view)
+        break
+      case 'show': {
+        // Out of the tray or a minimised window first.
+        desktop()?.alwaysReady?.pageWake?.()
+        toStage()
+        const r = current ?? a.results[0] ?? null
+        if (r) {
+          a.present(r.id)
+          shown = r
+        } else line = 'There is nothing to show yet, sir.'
+        break
+      }
+      case 'open': {
+        desktop()?.alwaysReady?.pageWake?.()
+        toStage()
+        const r =
+          cmd.which === 'last'
+            ? findLast(a.results, cmd.target)
+            : search(a.results.filter((x) => matchesTarget(x, cmd.target)), cmd.query)[0] ?? null
+        if (r) {
+          a.present(r.id)
+          shown = r
+        } else {
+          const what = cmd.target === 'result' ? 'result' : cmd.target
+          line = cmd.which === 'last' ? `I have no ${what} to open, sir.` : `I have no ${what} matching that, sir.`
+        }
+        break
+      }
+      case 'maximise': {
+        toStage()
+        if (!current) {
+          line = 'There is nothing on screen to enlarge, sir.'
+          break
+        }
+        const pick =
+          (cmd.target === 'chart' && current.blocks.find((b) => b.kind === 'chart')) ||
+          (cmd.target === 'diagnosis' && current.blocks.find((b) => b.kind === 'diagnosis')) ||
+          (cmd.target === 'report' && current.blocks.find((b) => b.kind === 'report' || b.kind === 'diagnosis')) ||
+          current.blocks.find((b) => b.kind !== 'answer' && b.kind !== 'sources') ||
+          current.blocks[0]
+        if (cmd.target === 'chart' && pick?.kind !== 'chart') line = 'There is no chart in this result, sir.'
+        else if (pick) a.maximise(pick.id)
+        break
+      }
+      case 'restore':
+        a.maximise(null)
+        break
+      case 'back':
+        if (!a.back()) line = 'There is nothing to go back to, sir.'
+        break
+      case 'walkthrough':
+        toStage()
+        line = startWalk(current ?? resultInView())
+        listenAfter = !!line
+        break
+      case 'walk':
+        // The walker hands the conversation back itself when it stops
+        // talking (onEnd, onRelease); while it talks, it holds it.
+        listenAfter = false
+        if (cmd.step === 'next') walker.current.next()
+        else if (cmd.step === 'previous') walker.current.previous()
+        else if (cmd.step === 'resume') walker.current.resume()
+        else if (cmd.step === 'stop') walker.current.stop()
+        else if (cmd.step === 'done') {
+          // The mechanic says the step being read is done: tick it, read the next.
+          const w = walker.current.state()
+          const step = w?.steps[w.index]
+          if (step && step.item !== null) useAssistant.getState().tick(step.blockId, step.item, true)
+          walker.current.next()
+        } else walker.current.pause()
+        break
+      case 'sources': {
+        const has = current?.blocks.some((b) => b.kind === 'sources')
+        if (cmd.show && !has) line = 'This result lists no sources, sir.'
+        else a.setSources(cmd.show)
+        break
+      }
+      case 'show_all':
+        toStage()
+        a.setShowAll(true)
+        break
+      case 'close':
+        a.close()
+        break
+      case 'history':
+        useNav.getState().go('library')
+        break
+      case 'sleep':
+        a.emit({ type: 'result_ready', requestId, resultId: '', at: Date.now() })
+        goToSleep()
+        return
+    }
+
+    a.emit({ type: 'result_ready', requestId, resultId: shown?.id ?? current?.id ?? '', at: Date.now() })
+    if (shown) a.emit({ type: 'presentation_started', requestId, resultId: shown.id, at: Date.now() })
+    if (shown && usingBridge) {
+      asides.current.push(`(Context: the interface itself just put the earlier result "${shown.title}" back on screen.)`)
+    }
+
+    if (line) {
+      const id = newId()
+      s.ensureTurn(id)
+      s.appendToLastTurn(line)
+      // The listening window must not run out while he is answering.
+      clearIdle()
+      const spk = createSpeaker()
+      speaker.current = spk
+      s.setPhase('speaking')
+      spk.push(line)
+      const mine = turn.current
+      void spk.end().then(() => {
+        if (mine !== turn.current || speaker.current !== spk) return
+        if (listenAfter) afterSpeech()
+        else speaker.current = null
+      })
+      return
+    }
+    if (listenAfter) afterSpeech()
+  }
+
   const respond = async (said: string): Promise<void> => {
     const mine = ++turn.current
     const stale = () => mine !== turn.current
@@ -301,10 +550,32 @@ export default function App() {
     /** Voice settings unchanged since this turn began: it may still speak. */
     const voiceLive = () => myAudio === audioEpoch.current
 
+    // Every request gets an id, in order; the HUD drops anything from an older one.
+    const requestId = newRequestId()
+    {
+      const at = Date.now()
+      const a = useAssistant.getState()
+      a.emit({ type: 'request_received', requestId, input: inputSource.current, text: said, at })
+      if (inputSource.current === 'voice') a.emit({ type: 'transcript_final', requestId, text: said, at })
+    }
+
     // Garage records commands are handled here, on this computer: customer
     // details in them never reach the model. "Confirm" only means something
     // while a preview is waiting for it.
     const garageCmd = matchGarageCommand(said, { pending: !!useGarage.getState().pending })
+    // "Show it", "maximise the chart", "walk me through it": about what is on
+    // screen, done here. Garage confirmations come first: "cancel" during a
+    // walk-through still cancels a waiting record change.
+    const display = garageCmd ? null : matchDisplayCommand(said, { walking: walking() })
+    if (display) {
+      answerDisplay(display, said, requestId)
+      return
+    }
+    // A new question ends any walk-through, keeping nothing half-spoken.
+    walker.current.dismiss()
+    // Asked from the Library or Settings: the answer is presented on Home
+    // (or Automotive, which a Garage Records command brings forward itself).
+    if (!deckShown(useNav.getState().area)) useNav.getState().go('home')
     // Only an utterance that is wholly an open or search command, nothing more.
     const command = garageCmd ? null : matchOpenCommand(said)
     const local = command ? buildLink(command) : null
@@ -349,6 +620,80 @@ export default function App() {
     /** Where this exchange was saved on its case, so a late tail can be added. */
     let recorded: { caseId: string; at: number } | null = null
 
+    /**
+     * The answer as result blocks, rebuilt from the text on screen — the same
+     * text that is spoken — at most once a frame while it streams, and once
+     * more when it is complete. Charts come only from the open case's own
+     * recording, and only for channels the answer names.
+     */
+    const resultId = newResultId()
+    const resultAt = Date.now()
+    const planBefore = useGarage.getState().pending?.plan.planId ?? null
+    let liveFrame = 0
+    /** A site opened locally is worth showing, not keeping. */
+    let sessionOnly = false
+    const buildFromTurn = (final: boolean): Result | null => {
+      const shown = store.getState().turns.find((t) => t.id === turnId)?.text ?? ''
+      if (!shown.trim()) return null
+      const recordings = final ? activeCase(useScan.getState())?.report.recordings : undefined
+      const r = { ...buildResult(shown, { requestId, final, id: resultId, createdAt: resultAt, recordings, turnId }), sessionOnly }
+      return useAssistant.getState().putResult(r, { present: true }) ? r : null
+    }
+    const liveResult = () => {
+      if (liveFrame) return
+      liveFrame = requestAnimationFrame(() => {
+        liveFrame = 0
+        // Cut off or superseded since this frame was asked for: nothing to show.
+        if (stale()) return
+        buildFromTurn(false)
+      })
+    }
+    const finishResult = (keepForSessionOnly = sessionOnly) => {
+      sessionOnly = keepForSessionOnly
+      if (liveFrame) cancelAnimationFrame(liveFrame)
+      liveFrame = 0
+      const r = buildFromTurn(true)
+      if (!r) return
+      const a = useAssistant.getState()
+      const at = Date.now()
+      a.emit({ type: 'result_ready', requestId, resultId: r.id, at })
+      a.emit({ type: 'presentation_started', requestId, resultId: r.id, at })
+    }
+
+    /**
+     * Garage Records on the HUD. A new preview is shown with Confirm, Correct
+     * and Cancel and nothing is called saved; "confirm" or "cancel" said to a
+     * preview already waiting shows that preview again with what the workbook
+     * reported — the only source of "saved". Anything else (a search, a
+     * refusal) is the line he said, kept for this session only.
+     */
+    const presentGarage = (kind: GarageCommand['kind'] | null, line: string) => {
+      const g = useGarage.getState()
+      const a = useAssistant.getState()
+      const at = Date.now()
+      if (g.pending && g.pending.plan.planId !== planBefore) {
+        const r = { ...garageResult(requestId, g.pending.plan, g.pending.action, line), turnId }
+        if (!a.putResult(r, { present: true })) return
+        a.emit({ type: 'confirmation_required', requestId, resultId: r.id, operation: g.pending.plan.title, at })
+        a.emit({ type: 'presentation_started', requestId, resultId: r.id, at })
+        return
+      }
+      if (kind === null) return
+      const prior = planBefore
+        ? a.results.find((r) => r.blocks.some((b) => b.kind === 'garage' && b.planId === planBefore))
+        : undefined
+      if (prior && (kind === 'confirm' || kind === 'cancel')) {
+        a.present(prior.id)
+        a.emit({ type: 'confirmation_required', requestId, resultId: prior.id, operation: prior.title, at })
+        const st = useAssistant.getState().garage[planBefore!]
+        if (st?.state === 'saved') a.emit({ type: 'action_succeeded', requestId, operation: prior.title, at })
+        else if (st?.state === 'failed') a.emit({ type: 'action_failed', requestId, reason: st.message, at })
+        else if (st?.state === 'cancelled' || st?.state === 'superseded') a.emit({ type: 'cancelled', requestId, at })
+        return
+      }
+      finishResult(true)
+    }
+
     try {
       let text: string
       /** The bridge is still putting this answer's pictures up. */
@@ -374,6 +719,15 @@ export default function App() {
         // same way the asides do — see scanStore.takeContext.
         scan = takeContext(!usingBridge)
         if (scan?.text) notes.push(scan.text)
+        // Where the user is and what is on the stage, so "this" and "that
+        // report" mean what they can see. Only when it has changed.
+        const area = useNav.getState().area
+        const a = useAssistant.getState()
+        // The same rule Presence uses: Library and Settings hide the stage.
+        const staged = area !== 'library' && area !== 'settings'
+        const showing = staged && a.currentId ? a.results.find((r) => r.id === a.currentId) ?? null : null
+        const screen = screenTold.take(screenNote({ area, view: area === 'automotive' ? currentView() : null, result: showing }))
+        if (screen) notes.push(screen)
         // One line saying how much to write; the rules for it are in the
         // system prompt. "More detail" is a one-off Deep Analysis of the last
         // answer rather than a new question.
@@ -399,6 +753,9 @@ export default function App() {
               const shown = store.getState().turns.find((t) => t.id === turnId)?.text
               if (shown) useScan.getState().amendExchange(recorded.caseId, recorded.at, shown)
             }
+            // The result gets the whole answer too; a superseded one is only
+            // completed where it is kept, never put back on the stage.
+            if (handedBack) finishResult()
             if (stale()) return
             const rest = spoken.flush()
             if (rest && !late && handedBack && voiceLive()) {
@@ -421,6 +778,7 @@ export default function App() {
               // of a diagnosis. It is kept on its own answer even if a newer
               // question has started meanwhile: nothing written is dropped.
               store.getState().appendToTurn(turnId, delta)
+              liveResult()
               if (stale()) return
               // Spoken as a continuation, on a speaker "Hi Jarvis" can still
               // cut off. The written part is shown, not spoken: it opens no
@@ -449,8 +807,10 @@ export default function App() {
               music.working(false)
               // A link may already have opened the answer's bubble.
               store.getState().ensureTurn(turnId)
+              useAssistant.getState().emit({ type: 'answer_streaming', requestId, at: Date.now() })
             }
             store.getState().appendToLastTurn(delta)
+            liveResult()
             const say = spoken.feed(delta)
             if (voiceLive()) spk.push(say)
           },
@@ -464,12 +824,25 @@ export default function App() {
             store.getState().setActiveTool(name)
             sfx.play('tool')
             music.working(true)
+            // An answer that looked in Garage Records may repeat a customer's
+            // details: it is shown, never kept after this session.
+            if (/garage/i.test(name)) sessionOnly = true
+            // The HUD's progress line is this event: a tool really starting.
+            {
+              const a = useAssistant.getState()
+              const first = !a.lifecycle.task?.steps.length
+              a.emit({ type: first ? 'task_started' : 'progress_changed', requestId, label: progressLabel(name), source: name, at: Date.now() })
+            }
             // Say something the moment work starts — a tool can take ten seconds
             // and silence that long reads as a crash. Once per turn only; a
             // chain of five tools shouldn't produce five apologies.
             if (!filled && !started) {
               filled = true
-              if (voiceLive()) spk.say(forTool(name))
+              if (voiceLive()) {
+                const line = forTool(name)
+                spk.say(line)
+                useAssistant.getState().emit({ type: 'acknowledged', requestId, line, at: Date.now() })
+              }
             }
           },
         }
@@ -479,6 +852,17 @@ export default function App() {
       handedBack = true
 
       if (stale()) return
+
+      // On the HUD: what this request actually produced.
+      if (garageCmd) presentGarage(garageCmd.kind, text)
+      else if (request === 'read-full') {
+        const a = useAssistant.getState()
+        a.emit({ type: 'result_ready', requestId, resultId: a.currentId ?? '', at: Date.now() })
+      } else {
+        finishResult(!!local)
+        // A record change the model proposed during the answer waits on screen for confirmation.
+        if (useGarage.getState().pending?.plan.planId !== planBefore) presentGarage(null, text)
+      }
 
       // The case keeps its own record of what was asked about it and what he
       // said, so reopening it later shows the discussion beside the scan.
@@ -523,12 +907,27 @@ export default function App() {
       // The scan never reached him; send it again with the next question.
       if (scan?.text) forgetContext(scan.caseId)
       if (detailSent) detailTold.forget()
+      screenTold.forget()
       if (stale()) return
       console.error(err)
       sfx.play('error')
-      store
-        .getState()
-        .setError(err instanceof Error ? err.message : 'Something went wrong.')
+      const message = err instanceof Error ? err.message : 'Something went wrong.'
+      store.getState().setError(message)
+      // Failure on the HUD as failure: what broke, what was heard, nothing made up.
+      {
+        if (liveFrame) cancelAnimationFrame(liveFrame)
+        liveFrame = 0
+        const partial = store.getState().turns.find((t) => t.id === turnId)?.text.trim()
+        const r = errorResult(requestId, {
+          failed: message,
+          understood: said,
+          known: partial ? ['Part of an answer arrived before it failed. It is in History, and it may be incomplete.'] : [],
+          confirm: partial ? ['Anything in the partial answer, before relying on it.'] : [],
+        })
+        const a = useAssistant.getState()
+        a.putResult(r, { present: true })
+        a.emit({ type: 'action_failed', requestId, reason: message, at: Date.now() })
+      }
     } finally {
       if (!stale()) {
         speaker.current = null
@@ -636,7 +1035,11 @@ export default function App() {
     const wasBusy =
       phase === 'thinking' || phase === 'tooling' || phase === 'speaking'
 
+    // A walk-through keeps its place: "Hi Jarvis, next" carries on from it.
+    const wasWalking = walking() && phase === 'speaking'
+    walker.current.interrupted()
     silence()
+    if (wasBusy && !wasWalking) cancelTask()
     if (wasBusy) {
       // Abandon the answer in flight. The turn counter moves in respond()'s
       // replacement; bumping it here covers the case where nothing replaces it.
@@ -796,7 +1199,13 @@ export default function App() {
    * the loop reports it and voice input stays unavailable.
    */
   const startListening = async () => {
+    // In the tray the microphone is the background listener's.
+    if (inTray.current) return
     const gen = ++voiceGen.current
+    // Waited for before the microphone opens: two captures at once is what
+    // stalled the tray listener.
+    await desktop()?.alwaysReady?.claimMic?.()
+    if (gen !== voiceGen.current) return
     // The analyser is what makes the reactor pulse with your voice. It needs a
     // getUserMedia stream; speech recognition does not, and gets its own. So a
     // failure here costs the animation and nothing else — saying "voice input
@@ -804,24 +1213,39 @@ export default function App() {
     try {
       await startAnalyser()
     } catch (err) {
-      if (err instanceof MicReleasedError) return
+      if (err instanceof MicReleasedError) {
+        // A later start owns the claim now; only give back what is still ours.
+        if (gen === voiceGen.current) desktop()?.alwaysReady?.voiceActive?.(false)
+        return
+      }
       console.warn(
         '[jarvis] no microphone stream — the reactor will not pulse with your ' +
           'voice. Speech recognition is unaffected.',
       )
     }
     if (gen !== voiceGen.current) return
-    const v = await startVoice({
-      mode,
-      settings: () => store.getState().voiceSettings,
-      onWake,
-      onInterrupt,
-      onHearing,
-      onPartial,
-      onUtterance,
-      onError: onVoiceError,
-      onStatus: (m) => store.getState().setMic(m),
-    })
+    let v: Awaited<ReturnType<typeof startVoice>>
+    try {
+      v = await startVoice({
+        mode,
+        settings: () => store.getState().voiceSettings,
+        onWake,
+        onInterrupt,
+        onHearing,
+        onPartial,
+        onUtterance,
+        onError: onVoiceError,
+        onStatus: (m) => store.getState().setMic(m),
+      })
+    } catch (err) {
+      // Nothing is listening here, so the tray listener must have it back,
+      // and the stream the analyser opened goes with it.
+      if (gen === voiceGen.current) {
+        releaseMic()
+        desktop()?.alwaysReady?.voiceActive?.(false)
+      }
+      throw err
+    }
     // Switched off (or on and off again) while that was starting.
     if (gen !== voiceGen.current || !store.getState().voiceMode) {
       v.cancel()
@@ -829,8 +1253,8 @@ export default function App() {
       return
     }
     voice.current = v
-    // This window now hears "Hi Jarvis" itself; the background listener stands down while it is on screen.
-    if (v.live()) desktop()?.alwaysReady?.voiceActive?.(true)
+    // The background listener stood down for this; it is needed back if this did not start.
+    if (!v.live()) desktop()?.alwaysReady?.voiceActive?.(false)
   }
 
   /**
@@ -910,10 +1334,10 @@ export default function App() {
     // The score. Must be started from inside this click handler for the same
     // reason as the rest of the audio.
     music.enable()
-    // Not when "Hey Jarvis" from the tray started this: the user is talking
-    // now, and a start-up cue at 0.85 for ~17s over the microphone is what
-    // they are talking against (see wokeFromTray).
-    if (!wokeFromTray.current) music.playBoot()
+    // The intro, in his own voice and ready recorded so the loading screen
+    // never waits for it. Not when "Hey Jarvis" from the tray started this:
+    // the user is talking now (see wokeFromTray).
+    if (!wokeFromTray.current) playIntro()
     music.startAmbient()
 
     // The loading screen appears with this phase; its minimum time on screen
@@ -1107,23 +1531,9 @@ export default function App() {
       )
     }
 
-    // Pull the neural voice down during the boot sequence so the first
-    // "Hey Jarvis" isn't waiting on an 86MB download. Deliberately not awaited
-    // — if it's slow, JARVIS comes up on the system voice and swaps over the
-    // moment the model is ready.
-    if (TTS_ENGINE === 'kokoro') {
-      void kokoro.load()
-      voicePoll.current = setInterval(() => {
-        const p = kokoro.loadProgress()
-        if (kokoro.isReady() || kokoro.isUnavailable()) {
-          store.getState().setBootNote('')
-          if (voicePoll.current) clearInterval(voicePoll.current)
-          voicePoll.current = null
-        } else if (p > 0 && p < 1) {
-          store.getState().setBootNote(`voice ${Math.round(p * 100)}%`)
-        }
-      }, 200)
-    }
+    // Load the voice now, so the first thing he says is not waiting for it.
+    // Deliberately not awaited: nothing about the start-up depends on it.
+    voiceEngine.warm()
 
     // The loading screen (Boot.tsx) stays up for the real start-up steps and
     // for at least BOOT_MIN_MS, and comes down the moment both are true.
@@ -1272,17 +1682,105 @@ export default function App() {
     const off = ready.onWake(() => {
       const phase = store.getState().phase
       console.info(`[jarvis] always ready: wake from the desktop (${phase})`)
+      // Back from the tray by voice: he answers, as he does after a fresh start.
+      const fromTray = Date.now() - backFromTrayAt.current < 3000
       if (phase === 'offline') {
         // Before power-on, so start-up already knows it was woken by voice.
         answerOnceBooted()
         void powerOn()
       } else if (phase === 'boot') answerOnceBooted()
-      else if (phase === 'dormant') onWake('')
+      else if (phase === 'dormant') onWake('', { greet: fromTray })
     })
     return () => {
       off()
       waiting?.()
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  // -- closed to the tray -----------------------------------------------------
+
+  // The window stays alive in the tray, but it must not keep the microphone,
+  // the camera or go on talking behind the person's back. The conversation
+  // stays, and voice picks up again when the window comes back.
+  useEffect(() => {
+    const ready = desktop()?.alwaysReady
+    if (!ready?.onWindowVisible) return
+    return ready.onWindowVisible((visible) => {
+      if (visible === !inTray.current) return
+      inTray.current = !visible
+      const s = store.getState()
+      // The HUD: the core settles while hidden; the task and its result stay
+      // as they are, so coming back shows exactly where things got to.
+      useAssistant.getState().setSleeping(!visible)
+      if (!visible) {
+        // A walk-through speaking now keeps its place but stops talking; it
+        // must also give the conversation back, as a finished answer does,
+        // or the phase stays 'speaking' and the restored window only hears
+        // its wake word.
+        const walkWasTalking = walking() && s.phase === 'speaking' && walker.current.state()?.status === 'playing'
+        walker.current.interrupted()
+        if (walkWasTalking) {
+          clearIdle()
+          speaker.current = null
+          // A message typed while it spoke is still the user's: back in the box.
+          if (queued.current) {
+            s.setDraft(s.draft ? `${queued.current} ${s.draft}` : queued.current)
+            queued.current = ''
+          }
+          s.setPhase('dormant')
+        }
+        console.info('[jarvis] window hidden to the tray: releasing the microphone')
+        setVoiceOutput(false)
+        // Ends the turn's claim on the speakers too: a reply still finishing
+        // must not start a new speaker once the window is back.
+        audioEpoch.current++
+        cancelAllSpeech()
+        speaker.current = null
+        music.stopAll()
+        sfx.stopAmbient()
+        if (s.gestures) {
+          hands.disableHands()
+          s.setGestures(false)
+        }
+        // Reports the release to the shell, which then starts the tray listener.
+        stopListening()
+        return
+      }
+      backFromTrayAt.current = Date.now()
+      setVoiceOutput(voiceAllowed({ voiceMode: s.voiceMode, voiceResponse: s.voiceResponse }).speak)
+      if (s.voiceMode && s.phase !== 'offline' && s.phase !== 'boot' && !voice.current) void startListening()
+    })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  // -- the assistant HUD's controls -------------------------------------------
+
+  useEffect(() => {
+    setControls({
+      stop: () => {
+        if (walking()) walker.current.stop()
+        if (isBusy(store.getState().phase)) cutIn()
+      },
+      ask: (text) => submitText(text),
+      walkthrough: () => {
+        if (isBusy(store.getState().phase)) return
+        startWalk(resultInView())
+      },
+      walk: {
+        next: () => walker.current.next(),
+        previous: () => walker.current.previous(),
+        // Pausing hands the conversation back through the walker's onRelease.
+        pause: () => walker.current.pause(),
+        resume: () => walker.current.resume(),
+        stop: () => walker.current.stop(),
+      },
+    })
+    // What Garage Records reports about a preview — saved, failed, cancelled —
+    // is what the HUD shows about it, whichever screen it was confirmed on.
+    return followGarage((fn) =>
+      useGarage.subscribe((next, prev) => fn({ pending: next.pending, outcome: next.outcome }, { pending: prev.pending, outcome: prev.outcome })),
+    )
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
@@ -1294,7 +1792,7 @@ export default function App() {
   const voiceMode = useStore((s) => s.voiceMode)
   useEffect(() => {
     const allowed = voiceAllowed({ voiceMode, voiceResponse })
-    setVoiceOutput(allowed.speak)
+    setVoiceOutput(allowed.speak && !inTray.current)
     // The answer in flight, if any, stays silent from here on: it neither
     // carries on nor restarts part way through.
     audioEpoch.current++
@@ -1341,25 +1839,6 @@ export default function App() {
 
       // V auditions the next British voice installed on this machine. Which
       // ones exist varies per Mac, so hearing them beats trusting a ranking.
-      // Bare V only — ⌘V and ⌃V are paste, and swallowing those was rude.
-      if (
-        e.key === 'v' &&
-        !e.repeat &&
-        !e.metaKey &&
-        !e.ctrlKey &&
-        !e.altKey
-      ) {
-        e.preventDefault()
-        const name = cycleVoice()
-        store.getState().setVoice(name)
-        silence()
-        const demo = createSpeaker()
-        speaker.current = demo
-        demo.say(`Voice set to ${name.replace(/\(.*?\)/g, '').trim()}. At your service, sir.`)
-        void demo.end()
-        return
-      }
-
       // G puts the camera on and starts tracking hands. Off by default and
       // never implicit: a webcam that turns itself on because an interface
       // thought it might be useful is not a trade anyone agreed to.
@@ -1424,6 +1903,8 @@ export default function App() {
       // Escape stands the whole thing down — the one thing the old build had
       // no key for at all.
       if (e.key === 'Escape') {
+        // Already used to close the composer, a result or an area (Presence.tsx).
+        if (e.defaultPrevented) return
         e.preventDefault()
         if (store.getState().phase !== 'offline') goDormant()
         return
@@ -1459,7 +1940,6 @@ export default function App() {
       cancelAnimationFrame(raf)
       window.removeEventListener('keydown', onKey)
       clearIdle()
-      if (voicePoll.current) clearInterval(voicePoll.current)
       voice.current?.stop()
       speaker.current?.cancel()
       // The camera must not outlive the page that turned it on.
@@ -1471,13 +1951,13 @@ export default function App() {
   return (
     <>
       <Scene />
-      <Shell onTalk={beginTurn} onAsk={submitText} onMicRetry={retryMic} />
+      <Shell onAsk={submitText} onMicRetry={retryMic} />
       <ScanWorkspace onAsk={submitText} />
       <GarageRecords />
       <Hud />
       <Boot />
       <Diagnostics />
-      <InputDeck onSend={submitText} onTalk={beginTurn} onFinish={finishTurn} />
+      <Presence onSend={submitText} onTalk={beginTurn} onFinish={finishTurn} onMicRetry={retryMic} />
       <Lightbox />
       <Ignition onStart={() => void powerOn()} />
     </>

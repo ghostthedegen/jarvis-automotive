@@ -5,6 +5,7 @@ import { importFile, ImportError } from '../lib/scan/importer'
 import { analyse, pairs, rpmChannel, type Analysis, type Comparison } from '../lib/scan/analysis'
 import { pressureNote, type LiveView } from '../lib/scan/liveContext'
 import { fmt } from '../lib/scan/numbers'
+import { keyReadings } from '../lib/scan/keyReadings'
 import type { Channel, Recording, ScanCase } from '../lib/scan/types'
 
 /**
@@ -494,6 +495,7 @@ export function LiveData({ c, onAsk, up }: { c: ScanCase; onAsk: (q: string) => 
   ].filter((q): q is string => !!q)
 
   const sums = a.channels.filter((s) => selected.includes(s.id))
+  const keys = keyReadings(a)
   const rows = rec.t.map((_, i) => i).filter((i) => rec.t[i] >= shown[0] && rec.t[i] <= shown[1])
 
   return (
@@ -529,6 +531,41 @@ export function LiveData({ c, onAsk, up }: { c: ScanCase; onAsk: (q: string) => 
           {rec.truncated && ` Only the first ${rec.truncated.kept} of ${rec.truncated.total} samples are kept.`}
         </p>
 
+        <ul
+          className="ld-keys"
+          aria-label="Key readings"
+          // Space and Enter are global talk keys (App.tsx): here they press the reading.
+          onKeyDown={(e: RKeyboardEvent) => (e.key === ' ' || e.key === 'Enter') && e.stopPropagation()}
+        >
+          {keys.map((k) => {
+            const on = selected.includes(k.id)
+            return (
+              <li key={k.id}>
+                <button
+                  type="button"
+                  className={`ld-key ld-key-${k.state} ${on ? 'on' : ''}`}
+                  aria-pressed={on}
+                  disabled={!on && selected.length >= MAX_SELECTED}
+                  onClick={() => toggle(k.id)}
+                  title={on ? 'On the graph: click to take it off' : 'Put it on the graph'}
+                >
+                  <span className="ld-key-name">{k.name}</span>
+                  <span className="ld-key-val">{k.last}</span>
+                  <span className="ld-key-range">Recorded {k.range}</span>
+                  {k.notes.map((n) => (
+                    <span key={n} className="ld-key-note">
+                      {n}
+                    </span>
+                  ))}
+                </button>
+              </li>
+            )
+          })}
+        </ul>
+        <p className="sw-dim sw-hint">Latest value and the range recorded. The file holds no manufacturer limits, so a warning is a measured deviation, spike or gap in this recording.</p>
+
+        <details className="ld-more">
+          <summary>All sensors ({rec.channels.length})</summary>
         <div className="ld-pick" role="group" aria-label={`Channels to graph, up to ${MAX_SELECTED}`}>
           {rec.channels.map((ch) => {
             const on = selected.includes(ch.id)
@@ -553,6 +590,7 @@ export function LiveData({ c, onAsk, up }: { c: ScanCase; onAsk: (q: string) => 
             )
           })}
         </div>
+        </details>
         {pairs(rec).length > 0 && (
           <div className="sw-acts ld-pairs">
             <span className="sw-dim">Compare:</span>
@@ -633,10 +671,10 @@ export function LiveData({ c, onAsk, up }: { c: ScanCase; onAsk: (q: string) => 
         <p className="sw-dim sw-hint">JARVIS is given the calculations below and the recorded samples, and told which channels are on the graph.</p>
       </section>
 
-      <section className="sw-sec">
-        <div className="sw-sec-head">
-          <h3>Measured patterns</h3>
-        </div>
+      <details className="sw-sec ld-more ld-patterns">
+        <summary>
+          <h3>Measured patterns and calculations</h3>
+        </summary>
         <p className="sw-dim sw-hint ld-caveat">
           These are calculations on the recorded numbers. A deviation, spike or drop is a measured abnormality, not a confirmed fault — only a test you record
           confirms a fault. Thresholds are settings here, not manufacturer specifications.
@@ -766,7 +804,7 @@ export function LiveData({ c, onAsk, up }: { c: ScanCase; onAsk: (q: string) => 
             <p className="sw-dim sw-hint">From what this recording lacks — not from data for this vehicle.</p>
           </>
         )}
-      </section>
+      </details>
     </>
   )
 }

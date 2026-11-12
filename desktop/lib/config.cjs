@@ -30,7 +30,8 @@
  *       "model": ""                          // optional, e.g. "claude-opus-5"
  *     },
  *     "devServerUrl": "http://localhost:5173", // optional: load Vite instead of the build
- *     "update": { "feed": "https://updates.example.com/garage-key/stable/" }
+ *     "update": { "feed": "https://updates.example.com/garage-key/stable/" },
+ *     "startWithWindowsOnFirstRun": true    // development install only
  *   }
  *
  * `update.feed` points one installed copy at a different update feed (say, a
@@ -106,6 +107,8 @@ function normalise(raw) {
         ? raw.devServerUrl
         : '',
     updateFeed: raw?.update && typeof raw.update.feed === 'string' ? feedBase(raw.update.feed) : '',
+    // Written only by desktop:install-dev: register the sign-in start once.
+    startWithWindowsOnFirstRun: raw?.startWithWindowsOnFirstRun === true,
   }
 }
 

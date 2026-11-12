@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useStore } from '../store'
 import { stages, timing, type Trace } from '../lib/timing'
+import { TIERS, corePerf } from '../lib/assistant/coreQuality'
 
 /**
  * The "why can't he hear me / why can't I hear him" panel.
@@ -196,6 +197,11 @@ export function Diagnostics() {
       <Row k="failures" v={String(t.failures ?? 0)} bad={(t.failures ?? 0) > 0} />
       <Row k="cloud rescues" v={String(t.rescued ?? 0)} />
       <Row k="error" v={t.lastError || '—'} bad={Boolean(t.lastError)} />
+
+      <div className="diag-sec">CORE · particle renderer</div>
+      <Row k="frame rate" v={corePerf.paused ? 'paused (window hidden)' : `${corePerf.fps} fps · ${corePerf.frameMs} ms`} bad={!corePerf.paused && corePerf.fps > 0 && corePerf.fps < 45} />
+      <Row k="particles" v={`${corePerf.particles.toLocaleString('en-GB')} (tier ${corePerf.tier + 1} of ${TIERS.length})`} bad={corePerf.tier > 0} />
+      <Row k="pixel ratio" v={String(corePerf.dpr)} />
     </div>
   )
 }

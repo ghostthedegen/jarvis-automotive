@@ -185,7 +185,7 @@ async function toTray() {
   await clearPreview()
   const t = nowMs()
   await ask('close-window')
-  const released = await waitFor(() => since(t).find((e) => e.type === 'window-released'), 15000)
+  const released = await waitFor(() => since(t).find((e) => e.type === 'window-hidden'), 15000)
   const resumed = await waitFor(() => since(t).find((e) => e.type === 'listener' && e.state === 'listening'), 20000)
   await sleep(3000)
   return released && resumed

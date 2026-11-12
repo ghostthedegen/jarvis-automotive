@@ -52,6 +52,10 @@ test('other phrasings', () => {
     action: { type: 'add_vehicle', customer: { current: true }, vehicle: { registration: 'AB12 CDE', make: 'Ford', model: 'Focus' } },
   })
   assert.deepEqual(match("show James Wilson's history"), { kind: 'action', action: { type: 'show_history', customer: { name: 'James Wilson' } } })
+  // Opening a customer's vehicle or record by name goes to their record in Garage Records.
+  assert.deepEqual(match("Open James Wilson's vehicle"), { kind: 'action', action: { type: 'show_history', customer: { name: 'James Wilson' } } })
+  assert.deepEqual(match("pull up Sam Patel's record"), { kind: 'action', action: { type: 'show_history', customer: { name: 'Sam Patel' } } })
+  assert.equal(match("open my car's manual"), null)
   assert.deepEqual(match('find customer James'), { kind: 'action', action: { type: 'find_customer', query: 'James' } })
   assert.deepEqual(match('show vehicles'), { kind: 'open', tab: 'vehicles' })
   assert.deepEqual(match('upload a receipt'), { kind: 'upload_receipt' })

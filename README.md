@@ -337,8 +337,9 @@ structure, and the voice split, and writes every answer in full to
 Power-up plays a four-beat Iron Man start-up (`src/ui/Boot.tsx`): an
 "INITIATING SYSTEM" status bar with a segmented progress bar and boot log; then
 concentric reticle rings resolving into "J.A.R.V.I.S"; then a suit schematic;
-then the triangular arc reactor lighting up — with a start-up sound under it
-(`public/audio/boot-music.mp3`).
+then the triangular arc reactor lighting up, with the opening music under it
+and JARVIS's spoken greeting in his one offline voice
+(`public/audio/intro-*.wav`).
 
 ---
 
