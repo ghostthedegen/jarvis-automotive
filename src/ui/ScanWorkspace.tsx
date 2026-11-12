@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, type DragEvent, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react'
+import { buildResult, type DiagnosisBlock, type SourcesBlock } from '../lib/assistant/blocks'
 import { useStore } from '../store'
 import { activeCase, useScan, type ScanTab } from '../scanStore'
 import { useUnsaved } from '../unsaved'
@@ -204,6 +205,85 @@ function EvidenceBox({ c }: { c: ScanCase }) {
   )
 }
 
+/**
+ * JARVIS's own assessment of this scan: the latest diagnosis he gave while it
+ * was open, laid out by meaning, severity, causes, checks, safety, evidence
+ * and sources. Taken from the saved conversation, dated, and labelled as his
+ * assessment — a fault code is a lead, and only a recorded test confirms it.
+ */
+function Assessment({ c, onAsk, up }: { c: ScanCase; onAsk: (q: string) => void; up: boolean }) {
+  const last = [...c.thread].reverse().find((t) => t.role === 'jarvis' && t.text.trim())
+  const parsed = useMemo(() => {
+    if (!last) return null
+    const res = buildResult(last.text, { requestId: '', final: true })
+    const d = res.blocks.find((b): b is DiagnosisBlock => b.kind === 'diagnosis') ?? null
+    const src = res.blocks.find((b): b is SourcesBlock => b.kind === 'sources') ?? null
+    return d ? { d, src } : null
+  }, [last])
+  const outside = c.report.measurements.filter((m) => m.outOfRange)
+  if (!parsed) {
+    return (
+      <Section
+        title="Assessment"
+        aside={
+          <button type="button" className="sw-btn sw-primary" disabled={!up} onClick={() => onAsk(ANALYSE_PROMPT)}>
+            Analyse this scan
+          </button>
+        }
+      >
+        <p className="sw-dim">
+          {last ? 'The last answer about this scan was not a diagnosis.' : 'Not analysed yet.'} Meaning, severity, likely causes, checks and safety notes appear here once JARVIS has analysed it.
+        </p>
+      </Section>
+    )
+  }
+  const { d, src } = parsed
+  const rows: [string, string[]][] = [
+    ['Meaning', d.meaning],
+    ['Likely causes', d.causes],
+    ['Recommended checks', d.checks],
+    ['Safety', d.safety],
+    ['Live-data evidence', [...d.evidence, ...outside.map((m) => `${m.name} ${m.value}${m.unit ? ` ${m.unit}` : ''} is outside the report's range (${m.range?.raw ?? '—'})`)]],
+    ['Sources', src?.sources ?? []],
+  ]
+  return (
+    <Section
+      title="Assessment"
+      aside={
+        <span className="sw-acts">
+          <span className="sw-dim">JARVIS · {fmtDate(last!.at)}</span>
+          <button type="button" className="ax-link" disabled={!up} onClick={() => onAsk(ANALYSE_PROMPT)}>
+            Analyse again
+          </button>
+        </span>
+      }
+    >
+      {d.severity && (
+        <p className="sw-sev">
+          <span className="sw-dim">Severity</span> {d.severity}
+        </p>
+      )}
+      <dl className="sw-assess">
+        {rows
+          .filter(([, v]) => v.length)
+          .map(([k, v]) => (
+            <div key={k} className={k === 'Safety' ? 'sw-assess-safety' : undefined}>
+              <dt>{k}</dt>
+              <dd>
+                <ul>
+                  {v.map((x, i) => (
+                    <li key={i}>{x}</li>
+                  ))}
+                </ul>
+              </dd>
+            </div>
+          ))}
+      </dl>
+      <p className="sw-dim sw-hint">JARVIS's assessment from the conversation, not a confirmed finding. Record a test in Test Review to confirm one.</p>
+    </Section>
+  )
+}
+
 function Findings({ c, onAsk, up }: { c: ScanCase; onAsk: (q: string) => void; up: boolean }) {
   const r = c.report
   const setDraft = useStore((s) => s.setDraft)
@@ -220,33 +300,28 @@ function Findings({ c, onAsk, up }: { c: ScanCase; onAsk: (q: string) => void; u
 
       <Section title={`Fault codes · ${r.dtcs.length}`}>
         {r.dtcs.length ? (
-          <div className="sw-table-wrap">
-            <table className="sw-table">
-              <thead>
-                <tr><th>Code</th><th>Status</th><th>Description (as reported)</th><th>Module</th><th>Source</th><th /></tr>
-              </thead>
-              <tbody>
-                {r.dtcs.map((d) => (
-                  <tr key={d.code + d.module}>
-                    <td className="sw-code">{d.code}</td>
-                    <td><span className={`sw-chip sw-st-${d.status}`}>{STATUS_LABEL[d.status]}</span></td>
-                    <td>{d.description || <span className="sw-missing">no description in file</span>}</td>
-                    <td className="sw-dim">{d.module || '—'}</td>
-                    <td><Src s={d.source} /></td>
-                    <td>
-                      <button
-                        type="button"
-                        className="ax-link"
-                        onClick={() => setDraft(`What could cause ${d.code} on this vehicle, and how should I test it? `, true)}
-                      >
-                        Ask
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <ul className="sw-faults">
+            {r.dtcs.map((d) => (
+              <li key={d.code + d.module} className={`sw-fault sw-fault-${d.status}`}>
+                <div className="sw-fault-top">
+                  <span className="sw-code">{d.code}</span>
+                  <span className={`sw-chip sw-st-${d.status}`}>{STATUS_LABEL[d.status]}</span>
+                  {d.module && <span className="sw-dim">{d.module}</span>}
+                </div>
+                <p className="sw-fault-meaning">{d.description || <span className="sw-missing">No description in the file</span>}</p>
+                <div className="sw-fault-foot">
+                  <Src s={d.source} />
+                  <button
+                    type="button"
+                    className="ax-link"
+                    onClick={() => setDraft(`What could cause ${d.code} on this vehicle, and how should I test it? `, true)}
+                  >
+                    Ask about {d.code}
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
         ) : (
           <p className="sw-missing">No fault codes were extracted from this file.</p>
         )}
@@ -256,6 +331,8 @@ function Findings({ c, onAsk, up }: { c: ScanCase; onAsk: (q: string) => void; u
           </p>
         )}
       </Section>
+
+      <Assessment c={c} onAsk={onAsk} up={up} />
 
       <Section
         title={`Readings · ${r.measurements.length}`}
@@ -564,6 +641,10 @@ export function ScanWorkspace({ onAsk }: { onAsk: (q: string) => void }) {
   const tab = useScan((s) => s.tab)
   const setTab = useScan((s) => s.setTab)
   const hide = useScan((s) => s.hide)
+  // Once opened, stay mounted: hidden while away (another area, the other
+  // workspace), so a half-filled form or unsaved note is there on return.
+  const [kept, setKept] = useState(open)
+  if (open && !kept) setKept(true)
   const select = useScan((s) => s.select)
   const importing = useScan((s) => s.importing)
   const importError = useScan((s) => s.importError)
@@ -603,8 +684,9 @@ export function ScanWorkspace({ onAsk }: { onAsk: (q: string) => void }) {
           if (file) void runImport(() => importFile(file), file.name)
         }}
       />
-      {open && up && (
+      {(open || kept) && up && (
         <section
+          hidden={!open}
           className={`sw ax-panel ${dragging ? 'sw-drag' : ''}`}
           aria-label="Vehicle diagnostics"
           onDragOver={(e) => {

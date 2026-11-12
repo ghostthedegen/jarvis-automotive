@@ -291,7 +291,7 @@ async function quitAndCheck(p, label) {
   const t = nowMs()
   command(p, { cmd: 'quit' })
   const gone = await waitFor(() => procs().length === 0, 15000, 500)
-  check(`${label}: Quit Completely ends JARVIS, its listener and backend`, gone, `${procs().length} processes left`)
+  check(`${label}: Exit JARVIS ends JARVIS, its listener and backend`, gone, `${procs().length} processes left`)
   const mic = micInUse()
   check(`${label}: the microphone is released`, !mic.listener && !mic.jarvis, mic)
   check(`${label}: nothing listens on port 8787 afterwards`, !port8787())
@@ -322,7 +322,7 @@ async function settledStatus(p, ms = 40000) {
 const micPrivacyKey = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\microphone\\NonPackaged'
 const micPrivacyBefore = ps(`(Get-ItemProperty -LiteralPath ${q(micPrivacyKey)} -ErrorAction SilentlyContinue).Value`)
 const runKey = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run'
-const runName = 'ai.jarvis.automotive'
+const runName = 'ai.jarvis.automotive.isolated-test'
 const runBefore = ps(`(Get-ItemProperty -LiteralPath ${q(runKey)} -ErrorAction SilentlyContinue).${JSON.stringify(runName)}`, { allowFail: true })
 
 try {
@@ -338,9 +338,13 @@ try {
     check('the window opens as before', visibleWindows().length === 1, visibleWindows())
     const ws = await ask(p, 'window-state')
     check('it opens full screen (as from the desktop shortcut)', ws?.fullScreen, ws)
+    const closedAt = nowMs()
     closeWindow()
+    check('the X hides JARVIS even with Always Ready off', await waitFor(() => since(p, closedAt).find((e) => e.type === 'window-hidden'), 8000))
+    check('and no listener is started for it', listeners().length === 0)
+    command(p, { cmd: 'tray-exit' })
     const gone = await waitFor(() => procs().length === 0, 20000, 500)
-    check('closing the window still quits JARVIS completely', gone, `${procs().length} processes left`)
+    check('Exit JARVIS ends it completely', gone, `${procs().length} processes left`)
   }
 
   // -- 2. on: tray, wake, duplicates, false wakes ---------------------------------
@@ -369,12 +373,12 @@ try {
 
     const t = nowMs()
     closeWindow()
-    const released = await waitFor(() => since(p, t).find((e) => e.type === 'window-released'), 8000)
-    check('closing the window keeps JARVIS in the tray and releases the interface', released)
+    const released = await waitFor(() => since(p, t).find((e) => e.type === 'window-hidden'), 8000)
+    check('closing the window keeps JARVIS in the tray', released)
     await sleep(5000)
     check('no window is shown', visibleWindows().length === 0, visibleWindows())
     check('the listener is still running', listeners().length === 1)
-    check('the AI backend was stopped with the window (port 8787 free)', !port8787())
+    check('the AI backend stays up, so coming back is instant', port8787())
     facts.trayProcesses = procs().map((x) => `${x.name} ${(x.cmd.match(/--type=([a-z-]+)/) ?? [])[1] ?? 'main'}`)
     console.log(`  processes in the tray: ${facts.trayProcesses.join(', ')}`)
     facts.trayIdle = await sample(60)
@@ -387,8 +391,8 @@ try {
     facts.wakeFromTray = w.attempts
     check('the wake phrase is heard from the tray', w.heard, w.attempts)
     if (w.heard) {
-      const created = await waitFor(() => since(p, w.at).find((e) => e.type === 'window-created' && e.woken), 5000)
-      check('a window is opened for it', created)
+      const created = await waitFor(() => since(p, w.at).find((e) => e.type === 'window-shown' && e.woken), 5000)
+      check('the hidden window is brought back for it', created)
       const shown = await waitFor(() => visibleWindows().length === 1, 15000, 500)
       check('the window is visible, and only one', shown && visibleWindows().length === 1, visibleWindows())
       const taken = await waitFor(() => since(p, w.at).find((e) => e.type === 'wake-taken'), 15000)
@@ -404,7 +408,7 @@ try {
       check('the page powers up from the ignition screen', powered)
       const answered = await waitFor(() => /always ready: booted, answering/.test(rendererLog()), 30000, 1000)
       check('after the start-up sequence he answers ("Yes, sir?"), listening for the question', answered)
-      check('the backend is started again with the window', await waitFor(() => port8787(), 15000, 500))
+      check('the backend is there with the window', await waitFor(() => port8787(), 15000, 500))
       const ws = await ask(p, 'window-state')
       check('opened by voice, it is full screen', ws?.fullScreen, ws)
       // This test's app has no API key: Claude must read "Not configured" once
@@ -602,7 +606,7 @@ try {
     check('and nothing has stopped yet', mains().length === 1 && listeners().length === 1)
     let t = nowMs()
     await ask(p, 'choose-tray')
-    const released = await waitFor(() => since(p, t).find((e) => e.type === 'window-released'), 10000)
+    const released = await waitFor(() => since(p, t).find((e) => e.type === 'window-hidden'), 10000)
     check('Close to tray releases the window', released && visibleWindows().length === 0)
     const listener = listeners()[0]?.pid
     check('and the listener keeps running', mains().length === 1 && listeners().length === 1, listeners())
@@ -623,7 +627,7 @@ try {
     check('and the microphone is released', !mic.listener && !mic.jarvis, mic)
   }
 
-  section('12c. Quit Completely (tray), still there')
+  section('12c. Exit JARVIS (tray), still there')
   launch(p)
   await waitFor(() => listeners().length === 1, 30000, 1000)
   await sleep(4000)

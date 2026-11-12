@@ -1,263 +1,194 @@
-import { useMemo } from 'react'
-import { Canvas, useFrame } from '@react-three/fiber'
-import {
-  EffectComposer,
-  Bloom,
-  ChromaticAberration,
-  Vignette,
-  Noise,
-} from '@react-three/postprocessing'
-import { BlendFunction } from 'postprocessing'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { Canvas, useFrame, useThree } from '@react-three/fiber'
 import * as THREE from 'three'
-import { Core } from './Core'
-import { Particles } from './Particles'
+import { ParticleCore, type CoreDrive } from './ParticleCore'
 import { Orbits } from './Orbits'
-import { useStore, phaseColor, accentFor, type Phase } from '../store'
+import { useStore } from '../store'
+import { presenceNow, useAssistant } from '../assistantStore'
+import { coreMotionFor, motionFor } from '../lib/assistant/presence'
+import { coreTarget } from '../lib/assistant/corePlacement'
+import { START, TIERS, corePerf, observe, particlesFor, type Quality } from '../lib/assistant/coreQuality'
 
-/** Rings spin harder while JARVIS is working — reads as effort. */
-const spinFor: Record<Phase, number> = {
-  offline: 0.08, // barely turning — the machine is off
-  boot: 3.2,
-  dormant: 0.25,
-  waking: 4.5,
-  listening: 1.1,
-  thinking: 2.8,
-  tooling: 3.6,
-  speaking: 1.4,
+/**
+ * The scene: the Living Particle core, and any images JARVIS hangs in orbit
+ * around it (ui_orbit). No lights, no post-processing: the core is additive
+ * particles and one glow sprite, which is what keeps it cheap enough to run
+ * at full rate on a workshop laptop.
+ *
+ * Nothing here subscribes to React state. The frame loop reads the stores
+ * directly, eases every value towards its target and writes them into the
+ * core's drive, so the canvas mounts once and React never reconciles it.
+ */
+
+/** Read once and kept current: the system's reduced-motion setting. */
+const reducedQuery = typeof matchMedia === 'function' ? matchMedia('(prefers-reduced-motion: reduce)') : null
+
+/** The camera: fixed, so screen pixels map to the scene exactly. */
+const CAM_Z = 6.2
+const FOV = 45
+const HALF_H = CAM_Z * Math.tan(((FOV / 2) * Math.PI) / 180)
+
+/** Pulse length for a real event, in milliseconds. */
+const CORE_CYAN = '#4fdcff'
+const PULSE_MS = 420
+
+function ease(from: number, to: number, k: number): number {
+  return from + (to - from) * k
 }
-
-/**
- * Surface displacement amplitude. Both states where nothing is happening get
- * the calm figure: 'offline' is the quietest moment in the whole piece — the
- * reactor hasn't been powered on yet — so it must not be the most agitated
- * thing on screen.
- */
-/*
- * Much lower than they were. At 0.13/0.26 on a unit sphere the displacement is
- * a quarter of the radius, which is not a reactor breathing — it is a potato.
- * The reference core is a clean circle whose surface only shimmers; the drama
- * belongs to the instrument rings around it, not to the silhouette.
- */
-const AMP_CALM = 0.035
-const AMP_LIVE = 0.085
-
-/**
- * Everything the three children animate from, in one mutable object.
- *
- * These used to be render-time props, which had two consequences. The scene
- * subscribed to mic level, so the entire r3f tree reconciled sixty times a
- * second for numbers that never leave useFrame; and because they were only
- * delivered on a re-render, they were delivered late or — before the analyser
- * starts and `level` is a constant zero — not at all, which is why the ignition
- * screen never picked up its own spin rate.
- *
- * Nothing here belongs in React state. The scene is updated by mutation and
- * React only ever mounts it: Rig writes this object once per frame, the
- * children read it in their own useFrame. Children subscribe to the frame loop
- * before their parent does, so they are reading the previous frame's values —
- * one frame of lag on quantities that are all lerped anyway, and invisible.
- */
-export type Drive = {
-  color: THREE.Color
-  /** 0..1 smoothed loudness, with an idle breath under it. */
-  level: number
-  /** Rotation multiplier for the drifting dust. */
-  spin: number
-  /** Target displacement amplitude for the core surface. */
-  amp: number
-  /** 0..1 power-up reveal — the ring assembles outwards from the centre. */
-  open: number
-  /**
-   * The reactor slice of the ui state, already resolved and smoothed.
-   *
-   * Everything here is a no-op at UI_DEFAULTS: colour follows the phase exactly
-   * as it always did, and the three multipliers sit at one.
-   */
-  reactor: {
-    /** ui.reactor.color if set, otherwise the accent. */
-    color: THREE.Color
-    scale: number
-    intensity: number
-    /** Multiplier on the ring's own rotation rate. */
-    spin: number
-    /** 0 ring, 1 sphere, 2 wire — a number because it ends up in a uniform. */
-    style: number
-    visible: boolean
-  }
-}
-
-/**
- * A colour target that only re-parses when the string actually changes.
- *
- * The colours in the ui slice are arbitrary CSS written by JARVIS, and
- * THREE.Color.set logs a warning for anything it cannot parse. Setting one
- * unconditionally per frame turns a single typo into sixty console lines a
- * second, which drowns everything else out during a demo.
- */
-type Tint = { key: string; color: THREE.Color }
-
-function aim(tint: Tint, css: string): THREE.Color {
-  if (tint.key !== css) {
-    tint.key = css
-    tint.color.set(css)
-  }
-  return tint.color
-}
-
-const STYLE_INDEX = { ring: 0, sphere: 1, wire: 2 } as const
-
-/**
- * How far above the middle of the screen the reactor sits, as a fraction of the
- * viewport height. The automotive layout puts the conversation under it, so it
- * lives in the upper third rather than dead centre.
- *
- * Done with a view offset rather than by shrinking the canvas: the dust still
- * fills the whole frame and the ring keeps its viewport-relative size. The HUD
- * reads the same number as --reactor-lift in index.css — change both together.
- */
-const REACTOR_LIFT = 0.16
 
 function Rig() {
-  const drive = useMemo<Drive>(
+  const drive = useMemo<CoreDrive>(
     () => ({
-      color: new THREE.Color(phaseColor.offline),
+      time: 0,
+      spin: 0,
       level: 0,
-      spin: spinFor.offline,
-      amp: AMP_CALM,
-      open: 0,
-      reactor: {
-        color: new THREE.Color(phaseColor.offline),
-        scale: 1,
-        intensity: 1,
-        spin: 1,
-        style: STYLE_INDEX.ring,
-        visible: true,
-      },
+      expand: 0,
+      swirl: 0.2,
+      inflow: 0,
+      order: 0,
+      wave: 0,
+      react: 0,
+      glow: 0.2,
+      settle: 0.6,
+      pulse: 0,
+      color: new THREE.Color('#3cc6ff'),
+      hot: new THREE.Color('#d8f6ff'),
+      radiusPx: 200,
+      count: TIERS[0],
     }),
     [],
   )
-  const target = useMemo<Tint>(() => ({ key: '', color: new THREE.Color() }), [])
-  const reactorTarget = useMemo<Tint>(
-    () => ({ key: '', color: new THREE.Color() }),
-    [],
-  )
+  const group = useRef<THREE.Group>(null)
+  const orbit = useRef<THREE.Group>(null)
+  const quality = useRef<Quality>(START)
+  const tint = useMemo(() => ({ key: '', color: new THREE.Color() }), [])
+  const white = useMemo(() => new THREE.Color('#ffffff'), [])
+  const perf = useRef({ frames: 0, since: 0 })
+  const { setDpr } = useThree()
+  const dprCap = useRef(Math.min(globalThis.devicePixelRatio || 1, 1.75))
 
   useFrame((state, dt) => {
-    // Read imperatively rather than subscribing — see the note on Drive.
     const { phase, level, ui } = useStore.getState()
+    const marks = useAssistant.getState().marks
+    const reduced = !!reducedQuery?.matches
+    const now = Date.now()
+    const presence = presenceNow(now)
+    const motion = coreMotionFor(presence, reduced)
+    const look = motionFor(presence, reduced)
 
-    // accentFor owns the accent -> palette -> phase resolution order. The scene
-    // asking the store for the answer rather than working it out again is what
-    // keeps the orb and the HUD from ever disagreeing about the colour.
-    const accent = accentFor(phase, ui)
-    drive.color.lerp(aim(target, accent), Math.min(1, dt * 2.5))
+    drive.time += dt
 
-    const r = ui.reactor
-    drive.reactor.color.lerp(
-      aim(reactorTarget, r.color ?? accent),
-      Math.min(1, dt * 2.5),
-    )
-    // Smoothed rather than assigned, so "make it twice the size" grows into
-    // place instead of snapping. The style is the exception: it is a mode, and
-    // easing between two of them would drag the picture through the third.
-    const k = Math.min(1, dt * 5)
-    drive.reactor.scale += (r.scale - drive.reactor.scale) * k
-    drive.reactor.intensity += (r.intensity - drive.reactor.intensity) * k
-    drive.reactor.spin += (r.spin - drive.reactor.spin) * k
-    drive.reactor.style = STYLE_INDEX[r.style] ?? STYLE_INDEX.ring
-    drive.reactor.visible = r.visible
+    const k = Math.min(1, dt * 3)
+    const cold = phase === 'offline' || phase === 'boot'
+    drive.expand = ease(drive.expand, motion.expand, k)
+    drive.swirl = ease(drive.swirl, motion.swirl * (ui.reactor.spin || 1) * (cold ? 0.4 : 1), k)
+    // Rotation accumulates at the eased rate, so slowing down (an error,
+    // sleep) slows the sphere rather than jumping it.
+    drive.spin += dt * drive.swirl
+    drive.inflow = ease(drive.inflow, motion.inflow, k)
+    drive.order = ease(drive.order, motion.order, Math.min(1, dt * 2))
+    drive.wave = ease(drive.wave, motion.wave, k)
+    drive.react = ease(drive.react, motion.react, k)
+    drive.glow = ease(drive.glow, motion.glow * (ui.reactor.intensity || 1) * (phase === 'offline' ? 0.35 : 1), k)
+    drive.settle = ease(drive.settle, phase === 'offline' ? 0.55 : motion.settle, Math.min(1, dt * 1.6))
+    drive.level = ease(drive.level, Math.min(1, level), Math.min(1, dt * 10))
 
-    drive.spin += (spinFor[phase] - drive.spin) * Math.min(1, dt * 2)
-    drive.amp = phase === 'dormant' || phase === 'offline' ? AMP_CALM : AMP_LIVE
-    // Held shut until the reactor is powered on, so the ring builds itself out
-    // of the centre on the ignition click rather than simply appearing.
-    drive.open = phase === 'offline' ? 0.28 : phase === 'boot' ? 0.7 : 1.6
+    // One short pulse for each real event: heard, a task milestone, a result
+    // presented, an interruption. Never from a timer of its own.
+    const last = Math.max(marks.heardAt, marks.milestoneAt ?? 0, marks.presentedAt, marks.interruptedAt)
+    const since = last ? now - last : Infinity
+    drive.pulse = since < PULSE_MS * 3 ? Math.exp(-since / PULSE_MS) * (reduced ? 0.4 : 1) : 0
 
-    // Idle breathing so the orb is never completely still.
-    const idle = phase === 'offline' ? 0.02 : phase === 'dormant' ? 0.05 : 0.12
-    const breathe =
-      (Math.sin(state.clock.elapsedTime * 0.9) * 0.5 + 0.5) * idle
-    const want = Math.max(level, breathe)
-    drive.level += (want - drive.level) * Math.min(1, dt * 9)
+    // Colour: cyan, unless JARVIS was asked for another, or the state has its
+    // own (amber for a failure).
+    const css = look.color ?? ui.reactor.color ?? CORE_CYAN
+    if (tint.key !== css) {
+      tint.key = css
+      tint.color.set(css)
+    }
+    drive.color.lerp(tint.color, Math.min(1, dt * 2.5))
+    drive.hot.copy(drive.color).lerp(white, 0.6)
 
-    // Slow drift on the camera keeps handheld-ish life in the shot.
-    const t = state.clock.elapsedTime
-    state.camera.position.x = Math.sin(t * 0.13) * 0.35
-    state.camera.position.y = Math.cos(t * 0.17) * 0.22
-    state.camera.lookAt(0, 0, 0)
-
+    // Placement: where the page wants the core, in pixels, mapped onto the
+    // plane at the origin. Snapped rather than travelled with reduced motion.
     const { width, height } = state.size
-    const cam = state.camera as THREE.PerspectiveCamera
-    const lift = Math.round(height * REACTOR_LIFT)
-    if (
-      !cam.view ||
-      cam.view.fullWidth !== width ||
-      cam.view.fullHeight !== height ||
-      cam.view.offsetY !== lift
-    ) {
-      cam.setViewOffset(width, height, 0, lift, width, height)
+    const unit = (2 * HALF_H) / Math.max(1, height)
+    const want = coreTarget.r > 0 ? coreTarget : { x: width / 2, y: height / 2, r: Math.min(width, height) * 0.21 }
+    const g = group.current
+    if (g) {
+      const tx = (want.x - width / 2) * unit
+      const ty = (height / 2 - want.y) * unit
+      const ts = want.r * unit * (ui.reactor.scale || 1)
+      const m = reduced ? 1 : Math.min(1, dt * 4)
+      g.position.x = ease(g.position.x, tx, m)
+      g.position.y = ease(g.position.y, ty, m)
+      const s = ease(g.scale.x, ts, m)
+      g.scale.setScalar(s)
+      g.visible = ui.reactor.visible
+      drive.radiusPx = (s / unit) * state.gl.getPixelRatio()
+      if (orbit.current) orbit.current.position.set(g.position.x, g.position.y, 0)
+    }
+
+    // Quality: fewer particles if the frames are slow, back up when they are not.
+    const q = observe(quality.current, dt * 1000)
+    if (q.tier !== quality.current.tier) {
+      const cap = q.tier >= 3 ? 1 : dprCap.current
+      if (state.gl.getPixelRatio() !== cap) setDpr(cap)
+    }
+    quality.current = q
+    drive.count = particlesFor(q)
+
+    // The developer readout, about once a second.
+    perf.current.frames += 1
+    perf.current.since += dt
+    if (perf.current.since >= 1) {
+      corePerf.fps = Math.round(perf.current.frames / perf.current.since)
+      corePerf.frameMs = Math.round((perf.current.since / perf.current.frames) * 10000) / 10
+      corePerf.particles = drive.count
+      corePerf.tier = q.tier
+      corePerf.dpr = state.gl.getPixelRatio()
+      perf.current.frames = 0
+      perf.current.since = 0
     }
   })
 
-  // Nothing in here is lit: both the core and the dust are raw ShaderMaterials,
-  // which do not read the light list. The scene therefore has no lights at all.
-  //
-  // The tilted gyro rings that used to sit here are gone. Steeply tilted arcs
-  // crossing in front of a complete circle do not read as depth — they read as
-  // scratches on the lens, and as broken circles in a design whose whole
-  // subject is one unbroken one.
   return (
     <>
-      <Core drive={drive} />
-      <Particles drive={drive} />
-      <Orbits />
+      <group ref={group}>
+        <ParticleCore drive={drive} />
+      </group>
+      <group ref={orbit}>
+        <Orbits />
+      </group>
     </>
   )
 }
 
+/** Hidden (minimised, in the tray, another tab): nothing to draw, so nothing is drawn. */
+function useVisible(): boolean {
+  const [visible, setVisible] = useState(() => typeof document === 'undefined' || !document.hidden)
+  useEffect(() => {
+    const on = () => setVisible(!document.hidden)
+    document.addEventListener('visibilitychange', on)
+    return () => document.removeEventListener('visibilitychange', on)
+  }, [])
+  return visible
+}
+
 export function Scene() {
+  const visible = useVisible()
+  useEffect(() => {
+    corePerf.paused = !visible
+  }, [visible])
   return (
     <Canvas
       className="scene"
-      camera={{ position: [0, 0, 6.2], fov: 45 }}
-      gl={{ antialias: true, alpha: true }}
-      dpr={[1, 2]}
+      camera={{ position: [0, 0, CAM_Z], fov: FOV }}
+      gl={{ antialias: false, alpha: true, powerPreference: 'high-performance' }}
+      dpr={[1, 1.75]}
+      frameloop={visible ? 'always' : 'never'}
     >
       <Rig />
-      {/*
-        multisampling={0} on purpose. The default is 8, which allocates a
-        half-float MSAA target — at dpr 2 that is a 3200x1800 buffer — and there
-        is not one polygon edge in this scene for it to smooth: everything is
-        additive blobs, point sprites and lines, all of which are already
-        soft-edged by their own falloff and then blurred again by bloom.
-
-        Tone mapping is also deliberate, if less obviously so. EffectComposer
-        forces gl.toneMapping to NoToneMapping while it is mounted (there is no
-        prop for it), so the additive output clips instead of rolling off. That
-        hard clip to white is the neon look this piece wants — the sweep and the
-        rim are meant to blow out. If you ever want the filmic roll-off back,
-        add a <ToneMapping mode={ToneMappingMode.ACES_FILMIC} /> effect at the
-        end of this chain rather than touching the renderer.
-      */}
-      <EffectComposer multisampling={0}>
-        {/* Bloom is what turns additive lines into "hologram". */}
-        <Bloom
-          intensity={1.15}
-          // A higher threshold keeps the mid-tones intact so the orb doesn't
-          // flatten into a solid white disc.
-          luminanceThreshold={0.22}
-          luminanceSmoothing={0.85}
-          mipmapBlur
-          radius={0.72}
-        />
-        <ChromaticAberration
-          offset={new THREE.Vector2(0.0009, 0.0012)}
-          radialModulation={false}
-          modulationOffset={0}
-        />
-        <Noise opacity={0.035} blendFunction={BlendFunction.OVERLAY} />
-        <Vignette eskil={false} offset={0.22} darkness={0.95} />
-      </EffectComposer>
     </Canvas>
   )
 }

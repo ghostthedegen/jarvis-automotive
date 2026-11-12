@@ -2141,18 +2141,11 @@ kbd {
   left: 6px;
   bottom: 168px;
   width: 236px;
-  opacity: 0.9;
-  filter: drop-shadow(0 0 14px color-mix(in srgb, var(--accent) 22%, transparent));
+  height: auto;
+  opacity: 0.95;
+  pointer-events: none;
+  user-select: none;
 }
-.ax-car-body { stroke: color-mix(in srgb, var(--accent) 45%, transparent); stroke-width: 1; }
-.ax-car-line { fill: none; stroke: color-mix(in srgb, var(--accent) 55%, transparent); stroke-width: 1.2; }
-.ax-car-line.dim { opacity: 0.45; }
-.ax-car-lamp {
-  fill: #dff8ff;
-  stroke: var(--accent);
-  filter: drop-shadow(0 0 6px var(--accent)) drop-shadow(0 0 14px var(--accent));
-}
-.ax-car-tyre { fill: #02060c; stroke: rgba(80, 140, 200, 0.3); }
 
 .ax-clock {
   position: absolute;
@@ -3449,3 +3442,355 @@ button.ax-vis-card:focus-visible {
 .ax-ai-key input:focus-visible { outline: none; border-color: var(--ax-line-hot); }
 .ax-ai-ok { color: var(--ax-ok); }
 .ax-ai-bad { color: var(--ax-warn); }
+
+/* -- Settings: voice ------------------------------------------------------ */
+
+.ax-voice-actions { display: flex; gap: 16px; margin-top: 4px; }
+
+/* -- Assistant HUD ---------------------------------------------------------
+   The stage inside the conversation card (ui/AssistantHud.tsx): status,
+   what was heard, and the result blocks in an organised grid under the core.
+   Thin HUD borders, cyan and white, glass only where text stays readable,
+   180-260ms transitions, nothing smaller than 12px.
+   --------------------------------------------------------------------------- */
+
+.ax-view-btn {
+  padding: 5px 12px;
+  border: 1px solid var(--ax-line);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ax-dim);
+  font: inherit;
+  font-size: 12.5px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: color 200ms ease, border-color 200ms ease;
+}
+.ax-view-btn:hover,
+.ax-view-btn.on { color: #e9f7ff; border-color: var(--ax-line-hot); }
+.ax-view-btn:focus-visible { outline: 1px solid var(--ax-line-hot); outline-offset: 2px; }
+
+/* A block thrown to full size gets more of the screen, but the core stays in view. */
+.ax-deck.ax-deck-present {
+  max-height: max(
+    min(460px, calc(100vh - var(--ax-top-h) - 24px)),
+    calc(100vh - var(--reactor-y) - var(--reactor-r) * 0.35)
+  );
+}
+
+.hud-stage {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: max(250px, 34vh);
+  margin-top: 12px;
+  padding: 2px 4px 2px 2px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(84, 168, 255, 0.3) transparent;
+}
+.ax-deck-expanded .hud-stage,
+.ax-deck-present .hud-stage { max-height: none; }
+
+.hud-status-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.hud-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 220px;
+  font-size: 13px;
+  letter-spacing: 0.06em;
+  color: var(--ax-dim);
+}
+.hud-presence { color: #e9f7ff; text-transform: uppercase; letter-spacing: 0.14em; font-size: 12.5px; }
+.hud-activity { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hud-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 10px var(--accent);
+}
+.hud-dot-listening,
+.hud-dot-working,
+.hud-dot-thinking { animation: pulse 1.6s ease-in-out infinite; }
+.hud-dot-error { background: #ff8a3d; box-shadow: 0 0 10px #ff8a3d; }
+.hud-dot-sleep { opacity: 0.4; box-shadow: none; }
+
+.hud-controls { display: flex; flex-wrap: wrap; gap: 6px; }
+.hud-btn {
+  padding: 6px 12px;
+  border: 1px solid var(--ax-line);
+  border-radius: 8px;
+  background: rgba(8, 22, 40, 0.55);
+  color: var(--ax-text);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  transition: border-color 200ms ease, background 200ms ease, color 200ms ease;
+}
+.hud-btn:hover:not(:disabled) { border-color: var(--ax-line-hot); background: rgba(20, 52, 86, 0.6); }
+.hud-btn:focus-visible { outline: 1px solid var(--ax-line-hot); outline-offset: 2px; }
+.hud-btn:disabled { opacity: 0.45; cursor: default; }
+.hud-btn.on { border-color: var(--ax-line-hot); color: #e9f7ff; }
+.hud-primary { border-color: color-mix(in srgb, var(--accent) 60%, transparent); color: #e9f7ff; }
+.hud-stop { border-color: rgba(255, 181, 71, 0.5); color: #ffd9a0; }
+.hud-danger { border-color: rgba(255, 110, 90, 0.55); color: #ffc2b8; }
+
+.hud-heard {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.45;
+  color: #cfe6ff;
+  overflow-wrap: anywhere;
+}
+.hud-heard-who {
+  margin-right: 8px;
+  font-size: 12px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--ax-dim);
+}
+
+.hud-walk {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--ax-line);
+  border-radius: 8px;
+}
+.hud-walk-pos { margin-right: auto; font-size: 13px; color: var(--ax-dim); }
+
+.hud-grid { display: grid; gap: 10px; align-items: start; }
+.hud-cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.hud-cols-1 { grid-template-columns: minmax(0, 1fr); }
+
+.hud-block {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  max-height: clamp(150px, 27vh, 330px);
+  border: 1px solid var(--ax-line);
+  border-radius: 10px;
+  background: linear-gradient(180deg, rgba(10, 28, 50, 0.72), rgba(4, 12, 24, 0.72));
+  box-shadow: inset 0 1px 0 rgba(150, 215, 255, 0.06);
+  transition: border-color 220ms ease, box-shadow 220ms ease;
+}
+.hud-block:focus-visible { outline: 1px solid var(--ax-line-hot); outline-offset: 2px; }
+.hud-block.on {
+  border-color: color-mix(in srgb, var(--accent) 75%, white 10%);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 40%, transparent), 0 0 22px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+.hud-block.big { max-height: none; }
+.hud-k-error { border-color: rgba(255, 138, 61, 0.45); }
+.hud-k-garage { border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+
+.hud-block-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 9px 12px 6px;
+  border-bottom: 1px solid rgba(84, 168, 255, 0.12);
+}
+.hud-kicker {
+  flex: none;
+  font-size: 11.5px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--ax-dim);
+}
+.hud-block-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  font-size: 14px;
+  font-weight: 500;
+  color: #eef8ff;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hud-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ax-dim);
+  cursor: pointer;
+}
+.hud-icon:hover,
+.hud-icon:focus-visible { color: #e9f7ff; border-color: var(--ax-line); outline: none; }
+
+.hud-block-body {
+  min-height: 0;
+  padding: 8px 12px 12px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  font-size: 14px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(84, 168, 255, 0.3) transparent;
+}
+.hud-text { margin: 0; white-space: pre-wrap; }
+.hud-exec { color: #e6f3ff; }
+.hud-next { margin: 8px 0 0; color: var(--ax-dim); font-style: italic; }
+.hud-value {
+  margin-bottom: 6px;
+  font-size: 26px;
+  font-weight: 300;
+  letter-spacing: 0.02em;
+  color: #f2fbff;
+  text-shadow: 0 0 14px color-mix(in srgb, var(--accent) 45%, transparent);
+}
+.hud-value small { font-size: 12px; color: var(--ax-dim); letter-spacing: 0.1em; text-transform: uppercase; }
+.hud-explain { margin: 6px 0 0; font-size: 13px; color: var(--ax-dim); }
+
+.hud-codes { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.hud-code,
+.hud-plate {
+  padding: 2px 8px;
+  border: 1px solid var(--ax-line-hot);
+  border-radius: 6px;
+  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  font-size: 13.5px;
+  letter-spacing: 0.06em;
+  color: #f2fbff;
+}
+.hud-field { display: flex; gap: 10px; margin: 3px 0; }
+.hud-field-label { flex: none; min-width: 92px; font-size: 12.5px; color: var(--ax-dim); padding-top: 1px; }
+.hud-field-value { min-width: 0; }
+.hud-sub { margin-top: 8px; }
+.hud-sub h4,
+.hud-safety h4 {
+  margin: 0 0 3px;
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--ax-dim);
+}
+.hud-list { margin: 0; padding-left: 20px; }
+.hud-list li + li { margin-top: 2px; }
+.hud-safety {
+  margin-top: 8px;
+  padding: 6px 10px;
+  border-left: 2px solid #ffb547;
+  background: rgba(255, 181, 71, 0.07);
+  border-radius: 0 6px 6px 0;
+}
+.hud-safety h4 { color: #ffd38f; }
+.hud-warn { margin: 6px 0; color: #ffd38f; }
+.hud-warns { color: #ffd38f; }
+
+.hud-steps { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; }
+.hud-steps li { display: flex; gap: 10px; align-items: flex-start; transition: opacity 220ms ease; }
+.hud-step-n {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border: 1px solid var(--ax-line);
+  border-radius: 50%;
+  font-size: 12px;
+  color: var(--ax-dim);
+}
+.hud-steps li.done { opacity: 0.6; }
+.hud-steps li.done .hud-step-n { border-color: var(--ax-ok); color: var(--ax-ok); }
+.hud-steps li.now { color: #f2fbff; }
+.hud-steps li.now .hud-step-n {
+  border-color: color-mix(in srgb, var(--accent) 80%, white 10%);
+  color: #f2fbff;
+  box-shadow: 0 0 10px color-mix(in srgb, var(--accent) 40%, transparent);
+}
+
+.hud-chart { display: block; width: 100%; height: auto; color: var(--accent); }
+.hud-range { display: flex; justify-content: space-between; gap: 8px; font-size: 12.5px; color: var(--ax-dim); }
+
+.hud-action-state { margin: 8px 0 0; font-size: 13.5px; }
+.hud-a-awaiting,
+.hud-a-saving { color: #ffd38f; }
+.hud-a-saved { color: var(--ax-ok); }
+.hud-a-failed { color: #ff9b85; }
+.hud-a-cancelled,
+.hud-a-superseded { color: var(--ax-dim); }
+.hud-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
+.hud-ack { display: flex; align-items: center; gap: 6px; flex-basis: 100%; font-size: 13px; }
+
+.hud-more { align-self: flex-start; }
+.hud-sources { max-height: none; }
+
+.hud-library { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+.hud-library-head { display: flex; gap: 8px; }
+.hud-search {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 7px 10px;
+  border: 1px solid var(--ax-line);
+  border-radius: 8px;
+  background: rgba(4, 12, 24, 0.6);
+  color: var(--ax-text);
+  font: inherit;
+  font-size: 13.5px;
+}
+.hud-search:focus-visible { outline: none; border-color: var(--ax-line-hot); }
+.hud-library-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; }
+.hud-library-list button {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 1px solid var(--ax-line);
+  border-radius: 8px;
+  background: rgba(8, 22, 40, 0.5);
+  color: var(--ax-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.hud-library-list button:hover,
+.hud-library-list button:focus-visible { border-color: var(--ax-line-hot); outline: none; }
+.hud-lib-title { font-size: 14px; color: #eef8ff; }
+.hud-lib-meta { font-size: 12.5px; color: var(--ax-dim); }
+.hud-library-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+
+.hud-empty p { margin: 0; }
+.hud-empty p + p { margin-top: 4px; }
+
+/* The core going to sleep: the stage dims with it. */
+.hud-p-sleep { opacity: 0.55; transition: opacity 600ms ease; }
+
+@media (max-width: 900px) {
+  .hud-block { max-height: clamp(150px, 32vh, 360px); }
+  .hud-field-label { min-width: 76px; }
+}
+@media (max-height: 800px) {
+  .hud-stage { max-height: max(220px, 30vh); }
+  .hud-block { max-height: clamp(140px, 24vh, 260px); }
+  .hud-value { font-size: 22px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hud-dot-listening,
+  .hud-dot-working,
+  .hud-dot-thinking { animation: none; }
+  .hud-block,
+  .hud-btn,
+  .hud-steps li,
+  .hud-p-sleep,
+  .ax-view-btn { transition: none; }
+}

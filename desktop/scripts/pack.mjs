@@ -28,6 +28,7 @@ import { stamp } from './stamp-build.mjs'
 import { bundleGarage } from './bundle-garage.mjs'
 import { bundleBackend } from './bundle-backend.mjs'
 import { buildWake } from './build-wake.mjs'
+import { bundleVoice } from './bundle-voice.mjs'
 
 const installer = process.argv.includes('--installer')
 const pkg = JSON.parse(readFileSync('package.json', 'utf8'))
@@ -42,6 +43,8 @@ await bundleGarage()
 await bundleBackend()
 // Always Ready's wake listener, compiled from desktop/wake/ with Windows' own C# compiler.
 buildWake()
+// JARVIS's voice: the engine, the verified model and the native runtime.
+await bundleVoice()
 const info = stamp(process.env, { source: source.fingerprint, interfaceBuiltAt: built.builtAt })
 const test = info.channel === 'test'
 

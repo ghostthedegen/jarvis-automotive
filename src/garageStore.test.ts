@@ -197,3 +197,19 @@ test('a customer named for a receipt is resolved by the host, never left as the 
   assert.equal(calls.filter((c) => c.op === 'preview').length, 1)
   assert.equal(useGarage.getState().pending, null)
 })
+
+test('"confirm" by voice while the preview is hidden brings it back and saves nothing', async () => {
+  reset()
+  reply = (op) => (op === 'preview' ? PLAN : op === 'commit' ? { ok: true, opId: 'OP-1', title: 'Add customer', changes: [], focus: null, backup: 'b', reversible: true } : ACTIVE)
+  await propose({ type: 'add_customer', customer: { name: 'Ann Able' } }, 'voice')
+  // The mechanic moved to another area: the workspace is put away, the preview kept.
+  useGarage.getState().hide()
+  const said = await store.runCommand({ kind: 'confirm' } as never, 'voice', () => {})
+  assert.ok(!calls.some((c) => c.op === 'commit'), 'nothing committed')
+  assert.equal(useGarage.getState().open, true)
+  assert.ok(useGarage.getState().pending, 'the preview is still waiting')
+  assert.match(said, /back on screen/)
+  // On screen now: the same "confirm" saves it.
+  await store.runCommand({ kind: 'confirm' } as never, 'voice', () => {})
+  assert.ok(calls.some((c) => c.op === 'commit'))
+})

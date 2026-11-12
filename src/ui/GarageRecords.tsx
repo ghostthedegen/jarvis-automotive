@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useDraft } from '../lib/drafts'
 import { useStore } from '../store'
 import { useScan } from '../scanStore'
 import {
@@ -369,9 +370,13 @@ function CustomerDetail({ records }: { records: Records }) {
   )
 }
 
+/**
+ * A new customer, with their vehicle if there is one: one preview and one
+ * confirmation for both. The draft survives switching tabs or areas.
+ */
 function AddCustomer() {
-  const [f, setF] = useState({ name: '', phone: '', email: '', postcode: '' })
-  const [open, setOpen] = useState(false)
+  const [f, setF, clearF] = useDraft('garage.addCustomer', { name: '', phone: '', email: '', postcode: '', registration: '', make: '', model: '' })
+  const [open, setOpen, clearOpen] = useDraft('garage.addCustomer.open', false)
   if (!open) {
     return (
       <button type="button" className="sw-btn" onClick={() => setOpen(true)}>
@@ -382,25 +387,47 @@ function AddCustomer() {
   const field = (k: keyof typeof f, label: string, type = 'text') => (
     <input className="sw-in" type={type} placeholder={label} aria-label={label} value={f[k]} onChange={(e) => setF({ ...f, [k]: e.target.value })} />
   )
+  const done = () => {
+    clearF()
+    clearOpen()
+  }
+  const withVehicle = !!(f.registration.trim() || f.make.trim() || f.model.trim())
   return (
     <form
-      className="sw-form"
+      className="sw-form gr-add"
       onSubmit={(e) => {
         e.preventDefault()
-        const customer = Object.fromEntries(Object.entries(f).filter(([, v]) => v.trim())) as { name: string }
-        void propose({ type: 'add_customer', customer }, 'ui').then(() => setOpen(false))
+        const pick = (keys: (keyof typeof f)[]) => Object.fromEntries(keys.map((k) => [k, f[k].trim()]).filter(([, v]) => v))
+        const customer = pick(['name', 'phone', 'email', 'postcode']) as { name: string }
+        const vehicle = pick(['registration', 'make', 'model'])
+        // The preview is shown before anything is written; the draft is only
+        // let go once it is.
+        void propose(withVehicle ? { type: 'add_customer_vehicle', customer, vehicle } : { type: 'add_customer', customer }, 'ui').then(() => {
+          if (useGarage.getState().pending) done()
+        })
       }}
     >
-      {field('name', 'Name')}
-      {field('phone', 'Phone', 'tel')}
-      {field('email', 'Email', 'email')}
-      {field('postcode', 'Postcode')}
-      <button type="submit" className="sw-btn sw-primary" disabled={!f.name.trim()}>
-        Preview
-      </button>
-      <button type="button" className="ax-link" onClick={() => setOpen(false)}>
-        Cancel
-      </button>
+      <fieldset className="gr-fields">
+        <legend>Customer</legend>
+        {field('name', 'Name')}
+        {field('phone', 'Phone', 'tel')}
+        {field('email', 'Email', 'email')}
+        {field('postcode', 'Postcode')}
+      </fieldset>
+      <fieldset className="gr-fields">
+        <legend>Vehicle (optional)</legend>
+        {field('registration', 'Registration')}
+        {field('make', 'Make')}
+        {field('model', 'Model')}
+      </fieldset>
+      <div className="sw-acts">
+        <button type="submit" className="sw-btn sw-primary" disabled={!f.name.trim()}>
+          {withVehicle ? 'Preview customer and vehicle' : 'Preview'}
+        </button>
+        <button type="button" className="ax-link" onClick={done}>
+          Cancel
+        </button>
+      </div>
     </form>
   )
 }
@@ -437,10 +464,7 @@ function Customers({ records, filter }: { records: Records; filter: string }) {
               <tr>
                 <th>Name</th>
                 <th>Phone</th>
-                <th>Email</th>
-                <th>Postcode</th>
                 <th>Vehicles</th>
-                <th>ID</th>
               </tr>
             </thead>
             <tbody>
@@ -450,12 +474,10 @@ function Customers({ records, filter }: { records: Records; filter: string }) {
                     <button type="button" className="sw-case">
                       {c.name}
                     </button>
+                    {c.postcode && <span className="sw-dim gr-sub"> · {c.postcode}</span>}
                   </td>
                   <td className="sw-num">{c.phone}</td>
-                  <td>{c.email}</td>
-                  <td>{c.postcode}</td>
                   <td>{cars(c.id).map((v) => v.registration || `${v.make} ${v.model}`).join(', ')}</td>
-                  <td className="sw-src">{c.id}</td>
                 </tr>
               ))}
             </tbody>
@@ -514,8 +536,12 @@ function VehicleTable({ vehicles, records }: { vehicles: Vehicle[]; records: Rec
 }
 
 function AddVehicle({ records }: { records: Records }) {
-  const [f, setF] = useState({ registration: '', make: '', model: '', year: '', mileage: '', customerId: '' })
-  const [open, setOpen] = useState(false)
+  const [f, setF, clearF] = useDraft('garage.addVehicle', { registration: '', make: '', model: '', year: '', mileage: '', customerId: '' })
+  const [open, setOpen, clearOpen] = useDraft('garage.addVehicle.open', false)
+  const done = () => {
+    clearF()
+    clearOpen()
+  }
   if (!open) {
     return (
       <button type="button" className="sw-btn" onClick={() => setOpen(true)}>
@@ -533,7 +559,9 @@ function AddVehicle({ records }: { records: Records }) {
         e.preventDefault()
         const { customerId, ...rest } = f
         const vehicle = Object.fromEntries(Object.entries(rest).filter(([, v]) => v.trim()))
-        void propose({ type: 'add_vehicle', ...(customerId ? { customer: { id: customerId } } : {}), vehicle }, 'ui').then(() => setOpen(false))
+        void propose({ type: 'add_vehicle', ...(customerId ? { customer: { id: customerId } } : {}), vehicle }, 'ui').then(() => {
+          if (useGarage.getState().pending) done()
+        })
       }}
     >
       {field('registration', 'Registration')}
@@ -552,7 +580,7 @@ function AddVehicle({ records }: { records: Records }) {
       <button type="submit" className="sw-btn sw-primary">
         Preview
       </button>
-      <button type="button" className="ax-link" onClick={() => setOpen(false)}>
+      <button type="button" className="ax-link" onClick={done}>
         Cancel
       </button>
     </form>
@@ -987,6 +1015,10 @@ export function GarageRecords() {
   const tab = useGarage((s) => s.tab)
   const setTab = useGarage((s) => s.setTab)
   const hide = useGarage((s) => s.hide)
+  // Once opened, stay mounted: hidden while away (another area, the other
+  // workspace), so a half-filled form or unsaved note is there on return.
+  const [kept, setKept] = useState(open)
+  if (open && !kept) setKept(true)
   const status = useGarage((s) => s.status)
   const records = useGarage((s) => s.records)
   const loading = useGarage((s) => s.loading)
@@ -1055,8 +1087,8 @@ export function GarageRecords() {
           if (f) void startReceipt(f)
         }}
       />
-      {open && up && (
-        <section className="sw ax-panel gr" aria-label="Garage records">
+      {(open || kept) && up && (
+        <section hidden={!open} className="sw ax-panel gr" aria-label="Garage records">
           <header className="sw-head">
             <div className="sw-title">
               <h2 className="ax-h">Garage Records</h2>
@@ -1113,10 +1145,20 @@ export function GarageRecords() {
                   {t.label}
                 </button>
               ))}
-              {tab !== 'receipt' && tab !== 'activity' && (
-                <input className="sw-in gr-filter" placeholder="Filter…" aria-label="Filter records" value={filter} onChange={(e) => setFilter(e.target.value)} />
-              )}
             </nav>
+          )}
+          {w && tab !== 'receipt' && tab !== 'activity' && (
+            <div className="gr-search" role="search">
+              <input
+                className="sw-in gr-filter"
+                type="search"
+                placeholder={tab === 'vehicles' ? 'Search registration, make or owner' : tab === 'purchases' ? 'Search purchases' : 'Search name, phone, email or postcode'}
+                aria-label="Search records"
+                value={filter}
+                onChange={(e) => setFilter(e.target.value)}
+                onKeyDown={(e) => (e.key === ' ' || e.key === 'Enter') && e.stopPropagation()}
+              />
+            </div>
           )}
 
           <div className="sw-body">

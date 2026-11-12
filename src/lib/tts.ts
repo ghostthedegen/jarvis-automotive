@@ -1,25 +1,17 @@
-import {
-  env,
-  USE_ELEVENLABS,
-  BACKEND,
-  TTS_ENGINE,
-  KOKORO_VOICE,
-  BRIDGE_HTTP_URL,
-} from '../config'
-import * as kokoro from './kokoro'
-import { caps } from './capabilities'
+import * as voiceEngine from './voiceEngine'
+import { chunkForVoice, isListMarker, speakable } from './speechText'
 
 /**
- * Speech output.
+ * Speech output: one voice, everywhere.
  *
- * The browser's own speechSynthesis is the default because it is by far the
- * fastest thing available: it runs on-device, so there is no request, no
- * generation wait and no download — speech starts on the next frame. A cloud
- * voice sounds better but costs a few hundred milliseconds per sentence, and in
- * conversation that gap is much more noticeable than the timbre.
+ * Every word JARVIS says is generated on this computer by the voice engine
+ * (voiceEngine.ts, desktop/lib/voice.cjs), one British male speaker with no
+ * settings. There is no cloud path. If the engine fails, the Windows British
+ * voice takes over until JARVIS next starts, so screen readers and the
+ * workshop are never left in silence; it is not something anyone can choose.
  *
- * Either way, text is cut at sentence boundaries as it streams in and spoken a
- * sentence at a time, so JARVIS starts talking while Claude is still writing.
+ * Text is cut at sentence boundaries as it streams in and spoken a piece at a
+ * time, so JARVIS starts talking while Claude is still writing.
  *
  * The queue is an explicit array with a single pump rather than a promise
  * chain. A chain cannot be cut: cancelling mid-sentence left the chain's tail
@@ -35,6 +27,8 @@ type Speaker = {
   say: (text: string) => void
   /** No more text coming — flush the remainder and resolve when audio ends. */
   end: () => Promise<void>
+  /** Play a fixed recording in the speech queue, under the same rules as speech. */
+  recorded: (url: string, text: string) => void
   /** Cut it off mid-sentence (barge-in). Always settles `end()`. */
   cancel: () => void
   /** 0..1 output loudness for the visualiser. */
@@ -62,53 +56,41 @@ const ECHO_TAIL_MS = 1800
  * indistinguishable. This tells them apart at a glance.
  */
 export const diag = {
-  engine: 'system' as 'system' | 'kokoro' | 'elevenlabs',
+  engine: 'jarvis' as 'jarvis' | 'windows-fallback',
   /** Utterances handed to an engine — the OS voice or an audio element. */
   spoken: 0,
-  /**
-   * Of those, how many actually began producing sound.
-   *
-   * Counted for EVERY engine, which it did not used to be: this was incremented
-   * only in speakNative's onstart, so on the ElevenLabs path — the good path,
-   * the one a configured machine actually uses — it stayed at zero forever.
-   * The diagnostics panel reads this to decide whether he is audible at all, so
-   * a working cloud voice reported "no sound produced", and the T self-test
-   * raised that as an error on screen. The verdict has to be about sound, not
-   * about which code path produced it.
-   */
+  /** Of those, how many actually began producing sound. */
   started: 0,
   /** Genuine engine failures, excluding deliberate cancels. */
   failures: 0,
   /** Last SpeechSynthesis error code, e.g. 'synthesis-failed'. */
   lastError: '',
-  /** Set once the OS voice has proved unusable; the cloud voice takes over. */
+  /** Set once the OS voice has proved unusable. */
   nativeBroken: false,
-  /** Sentences rescued by the bridge's ElevenLabs proxy. */
-  rescued: 0,
   voice: '',
   lastText: '',
   /** Sentences not spoken because Voice Response is off. Shown, never queued. */
   muted: 0,
+  /** Most pieces of speech ever sounding at once. Anything over 1 is a defect. */
+  maxPlaying: 0,
+  /** The last few pieces played, without their words: engine and timings. */
+  played: [] as Array<{ engine: string; chars: number; asked: number; started: number; ended: number; genMs: number }>,
 }
+
+/** How many of those it remembers. */
+const PLAYED_KEPT = 40
 
 if (typeof window !== 'undefined') {
   ;(window as unknown as Record<string, unknown>).__tts = diag
 }
 
-/**
- * Once the OS voice has failed, stop asking it.
- *
- * A broken system voice is not a transient condition — it fails identically on
- * every sentence — so retrying it per line would make the whole answer stutter
- * through the same dead path. After the first real failure everything routes to
- * the bridge's speech proxy instead, which holds an ElevenLabs key already.
- */
-let nativeBroken = false
+/** Speech playing right now, across every speaker. */
+let playing = 0
 
 /**
  * Voice Response. When it is off, every speaker drops what it is given before
- * anything is queued or synthesised — the answer, the fillers, the greeting —
- * so nothing is fetched from a voice service and nothing plays. The text is
+ * anything is queued or generated — the answer, the fillers, the greeting —
+ * so nothing plays. The text is
  * untouched; it was never this module's to keep.
  */
 let voiceOutput = true
@@ -157,7 +139,7 @@ export function speakingNow(): string {
 }
 
 /**
- * Sentences in flight across every speaker — being generated or playing.
+ * Sentences being spoken across every speaker. Waiting for the model does not count.
  *
  * The phase is not enough to know he is audible: the greeting, the voice
  * audition and the audio test all speak while the phase says listening or
@@ -180,7 +162,7 @@ export function audible(): boolean {
 
 /** Sentence end, allowing a closing quote or bracket — curly ones included,
  *  since models emit typographic punctuation far more often than ASCII. */
-const SENTENCE_END = /([.!?]["'')\]”’]?\s)|(\n\n)/
+const SENTENCE_END = /([.!?]["'')\]”’]?\s)|(\n)/
 
 /** Full stops that are not sentence ends. Cutting on these puts an audible
  *  gap inside "Mr. Stark" and reads as a stutter. */
@@ -198,68 +180,20 @@ const MAX_UNSPOKEN = 220
 // Voice selection
 // ---------------------------------------------------------------------------
 
-const VOICE_PREF_KEY = 'jarvis.voice'
-
 /**
- * Rank installed voices by how close they are to the character: a British
- * male, low and level, not a novelty voice.
- *
- * The big win on macOS is the Enhanced/Premium variant of Daniel. The stock
- * "Daniel" is a compact voice from a decade ago and sounds it; the Enhanced
- * download is free (System Settings → Accessibility → Spoken Content → System
- * Voice → Manage Voices) and once installed it appears here automatically.
+ * The Windows voice used only when the engine has failed: the British male
+ * voice, or failing that the nearest thing this PC has on board.
  */
 function score(v: SpeechSynthesisVoice): number {
   const n = v.name.toLowerCase()
-  let s = 0
-
-  // The macOS British male, and the closest thing to the character available
-  // without leaving the machine.
-  if (n.startsWith('daniel')) s += 100
-  else if (n.includes('google uk english male')) s += 85
-  else if (/\b(oliver|arthur|jamie|malcolm)\b/.test(n)) s += 80
-  // The Windows en-GB male ("Microsoft George - English (United Kingdom)"),
-  // which the desktop app always has. Unranked, it scored on language alone,
-  // fell below USABLE, and the voice became whichever English voice Windows
-  // happened to list first — often a US or female voice — while the V picker
-  // had nothing to cycle.
-  else if (/\bgeorge\b/.test(n)) s += 80
-  // Newer macOS en-GB male voices — casual, but serviceable.
-  else if (/\b(reed|rocko|eddy)\b/.test(n)) s += 40
-
-  // Higher-quality variants of whatever matched above.
-  if (n.includes('premium')) s += 30
-  else if (n.includes('enhanced')) s += 20
-
-  if (/en[-_]gb/i.test(v.lang)) s += 25
-  else if (/^en/i.test(v.lang)) s += 5
-
-  // Voices that clearly aren't a butler.
-  if (/grandma|grandpa|bubbles|jester|bells|boing|whisper|zarvox|superstar|trinoids|wobble|bahh|organ|cellos|bad news|good news/.test(n)) {
-    s -= 200
-  }
-  // Female-presenting names across the English sets.
-  if (/\b(flo|sandy|shelley|kate|serena|fiona|moira|karen|tessa|samantha|zoe|allison|ava|susan|hazel|zira)\b/.test(n)) {
-    s -= 60
-  }
-
+  let s = /en[-_]gb/i.test(v.lang) ? 25 : 5
+  if (/\bgeorge\b/.test(n)) s += 80
+  if (/\b(susan|hazel|zira)\b/.test(n)) s -= 60
   return s
 }
 
-/** Only voices that scored on a name match, not merely on being English —
- *  otherwise the picker cycles through a dozen US novelty voices. */
-const USABLE = 40
-
-/** Best-first list of usable voices — also what the voice picker cycles. */
-export function candidateVoices(): SpeechSynthesisVoice[] {
-  return speechSynthesis
-    .getVoices()
-    .filter((v) => /^en/i.test(v.lang))
-    .map((v) => ({ v, s: score(v) }))
-    .filter((x) => x.s >= USABLE)
-    .sort((a, b) => b.s - a.s)
-    .map((x) => x.v)
-}
+/** Only this PC's own voices: an online voice would send the words elsewhere. */
+const offline = (v: SpeechSynthesisVoice) => v.localService !== false
 
 let cachedVoice: SpeechSynthesisVoice | null | undefined
 
@@ -267,43 +201,35 @@ function pickVoice(): SpeechSynthesisVoice | null {
   if (cachedVoice !== undefined) return cachedVoice
   const all = speechSynthesis.getVoices()
   if (!all.length) return null // not loaded yet — try again next utterance
-
-  // Honour an explicit choice made with the voice picker. A saved name that no
-  // longer resolves is dropped rather than left to resurrect itself silently
-  // if that voice is ever reinstalled.
-  const saved = localStorage.getItem(VOICE_PREF_KEY)
-  if (saved) {
-    const hit = all.find((v) => v.name === saved)
-    if (hit) return (cachedVoice = hit)
-    localStorage.removeItem(VOICE_PREF_KEY)
-  }
-
-  cachedVoice = candidateVoices()[0] ?? all.find((v) => /^en/i.test(v.lang)) ?? null
+  // With no offline voice, nothing is spoken: an utterance with no voice set
+  // lets the browser pick, and it may pick an online one.
+  const english = all.filter((v) => /^en/i.test(v.lang) && offline(v)).sort((a, b) => score(b) - score(a))
+  cachedVoice = english[0] ?? all.find(offline) ?? null
   return cachedVoice
 }
 
-/** What the HUD should show. Reports the engine actually in use rather than
- *  always naming a speechSynthesis voice that a cloud or neural engine has
- *  quietly replaced. */
-export function currentVoiceName(): string {
-  if (USE_ELEVENLABS || caps().tts) return 'ElevenLabs'
-  if (TTS_ENGINE === 'kokoro' && !kokoro.isUnavailable()) {
-    return KOKORO_VOICE.replace(/^bm_/, '')
-  }
-  return pickVoice()?.name ?? 'default'
+/** Voices arrive shortly after the page loads; a sentence that early waits for them. */
+function voicesLoaded(): Promise<void> {
+  if (speechSynthesis.getVoices().length) return Promise.resolve()
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(limit)
+      speechSynthesis.removeEventListener('voiceschanged', done)
+      resolve()
+    }
+    const limit = setTimeout(done, 1500)
+    speechSynthesis.addEventListener('voiceschanged', done)
+  })
 }
 
-/** Step to the next candidate — lets you audition voices on your own machine
- *  rather than trusting a ranking to be right about how they sound. */
-export function cycleVoice(): string {
-  const list = candidateVoices()
-  if (!list.length) return 'default'
-  const now = pickVoice()
-  const i = list.findIndex((v) => v.name === now?.name)
-  const next = list[(i + 1) % list.length]
-  localStorage.setItem(VOICE_PREF_KEY, next.name)
-  cachedVoice = next
-  return next.name
+/** There is one voice, and this is what it is called. */
+export function currentVoiceName(): string {
+  return 'JARVIS Voice'
+}
+
+/** True when the engine has failed and the Windows voice is standing in. */
+export function usingFallbackVoice(): boolean {
+  return !voiceEngine.isAvailable()
 }
 
 // Voices load asynchronously in Chrome; the first call usually returns nothing.
@@ -384,17 +310,108 @@ function shape(text: string): string {
   )
 }
 
+/** Stripped of markdown and put into words a voice can say: the spoken copy. */
+const forSpeech = (text: string) => speakable(shape(text))
+
 type Item = {
   text: string
   /** Spoken ahead of the queue by say() — a filler, not the answer. */
   filler?: boolean
-  /** Generation starts one sentence ahead, not all at once. */
+  /** Generation starts a little ahead, not all at once. */
   audio?: Promise<string | null> | null
+  job?: voiceEngine.VoiceJob
+  /** When it was asked for, for the timing record. */
+  asked?: number
 }
 
 /** Told when sound actually begins, so the timing trace records what was
  *  heard rather than what was handed to an engine. */
-export type SpeakerHooks = { onSound?: (kind: 'filler' | 'answer') => void }
+export type SpeakerHooks = {
+  onSound?: (kind: 'filler' | 'answer') => void
+}
+
+/**
+ * The five replies to his name, recorded in the same voice by the same engine.
+ *
+ * The listening loop ignores everything but "Hi Jarvis" while he is audible, so
+ * this reply has to be over quickly: the person is about to ask their question.
+ * Generating it takes about two seconds, in which that question would be
+ * dropped. Played from a file it starts as fast as the Windows voice did. Only
+ * these exact fixed phrases: nothing a customer said is ever kept.
+ */
+const RECORDED = new Map([
+  ['Yes, sir?', '/audio/say-yes-sir.wav'],
+  ['Sir?', '/audio/say-sir.wav'],
+  ['At your service, sir.', '/audio/say-at-your-service.wav'],
+  ['Standing by.', '/audio/say-standing-by.wav'],
+  ['Awake, sir.', '/audio/say-awake.wav'],
+])
+
+/** Every speaker with anything out or queued, so one action can quieten them all. */
+const liveSpeakers = new Set<Speaker>()
+
+/**
+ * Whose turn it is to make sound. Only one piece of speech plays at a time
+ * across every speaker: the greeting, an answer and a late follow-up each wait
+ * for the one before. An array for the same reason as the queue: a speaker
+ * that is cancelled leaves it at once.
+ */
+let occupied = false
+const waiting: Array<() => void> = []
+
+function enterLine() {
+  let holding = false
+  let left = false
+  let onTurn!: () => void
+  const ready = new Promise<void>((r) => (onTurn = r))
+  const go = () => {
+    holding = true
+    onTurn()
+  }
+  if (occupied) waiting.push(go)
+  else {
+    occupied = true
+    go()
+  }
+  return {
+    ready,
+    leave() {
+      if (left) return
+      left = true
+      if (holding) {
+        const next = waiting.shift()
+        if (next) next()
+        else occupied = false
+      } else {
+        const i = waiting.indexOf(go)
+        if (i >= 0) waiting.splice(i, 1)
+        onTurn()
+      }
+    },
+  }
+}
+
+/** Stop all speech at once: the window going to the tray, or a preview taking over. */
+export function cancelAllSpeech(): void {
+  for (const s of [...liveSpeakers]) s.cancel()
+}
+
+/**
+ * Native utterances that have started and not ended. speechSynthesis is one
+ * queue for the page, so another speaker's sentence can sit behind this one
+ * without being wedged; the watchdog must not cancel what is being spoken.
+ */
+let nativeTalking = 0
+
+/** How many times the watchdog will wait for a sentence that is being spoken. */
+const WATCHDOG_BUSY_LIMIT = 20
+
+/**
+ * How long a sentence may take to begin before the engine counts as stuck.
+ * Windows loads the voice on first use: measured at 711 ms here, which used to
+ * trip a 700 ms limit and cancel the first sentence of a session.
+ */
+const COLD_START_MS = 2500
 
 export function createSpeaker(hooks: SpeakerHooks = {}): Speaker {
   const queue: Item[] = []
@@ -402,9 +419,21 @@ export function createSpeaker(hooks: SpeakerHooks = {}): Speaker {
   let cancelled = false
   let outLevel = 0
   let pumping = false
+  let ticket: ReturnType<typeof enterLine> | null = null
+  /** The piece waiting for its turn, generating or playing. */
+  let active: Item | null = null
+  /** Settles on cancel, so nothing waits for a generation nobody wants. */
+  let onCancel!: () => void
+  const whenCancelled = new Promise<null>((resolve) => {
+    onCancel = () => resolve(null)
+  })
+  /** Pieces the engine has been asked for and not yet delivered. */
+  const generating = new Set<Item>()
 
   let currentAudio: HTMLAudioElement | null = null
   let nativeInFlight = false
+  /** Settles the sentence in flight: cancel() must not depend on the engine saying so. */
+  let finishNative: (() => void) | null = null
   let drained: Array<() => void> = []
 
   const settleDrained = () => {
@@ -421,48 +450,47 @@ export function createSpeaker(hooks: SpeakerHooks = {}): Speaker {
     }
     // Shape once here so both engines get the same text — stripped markdown,
     // and the comma before "sir" that buys the beat.
-    const text = shape(sentence)
+    const text = forSpeech(sentence)
     if (!text) return
 
-    const item: Item = { text, filler: priority }
+    // The engine takes clauses; the Windows voice has no such limit.
+    const pieces = voiceEngine.isAvailable() ? chunkForVoice(text) : [text]
+    const items = pieces.map((t): Item => ({ text: t, filler: priority, asked: Date.now() }))
     if (priority) {
       // Genuinely ahead of the queue this time. The old `say()` appended to the
       // same chain and only appeared to preempt because it was called when the
       // queue happened to be empty.
-      queue.unshift(item)
+      queue.unshift(...items)
     } else {
-      queue.push(item)
+      queue.push(...items)
+    }
+    // A sentence arriving while another plays starts generating now, so the
+    // next one is ready when this one ends.
+    if (pumping) {
+      prime(queue[0])
+      prime(queue[1])
     }
     void pump()
   }
 
-  /** null means "no audio pipeline, use the system voice directly". */
-  function synthesise(text: string): Promise<string | null> | null {
-    // Prefer the ElevenLabs voice whenever the bridge reports it is available —
-    // for a demo the timbre is worth the round trip, and this is what makes the
-    // premium path automatic with no flag to set. It falls back to the browser
-    // voice on any failure, so a student without a key still hears him speak.
-    // `nativeBroken` latches on once the system voice has proved unusable.
-    if (USE_ELEVENLABS || caps().tts || nativeBroken) {
-      // Recorded at the moment the tier is chosen rather than only when the
-      // native voice latches over. Without this the panel reported 'system'
-      // for a session that had spoken every one of its sentences through
-      // ElevenLabs, which makes the one field naming the engine useless
-      // exactly when you are trying to work out which engine is at fault.
-      diag.engine = 'elevenlabs'
-      return fetchCloudAudio(text).catch(() => null)
+  /** null means "no generated audio: use the Windows voice". */
+  function synthesise(item: Item): Promise<string | null> | null {
+    if (!voiceEngine.isAvailable()) {
+      diag.engine = 'windows-fallback'
+      return null
     }
-    if (TTS_ENGINE === 'kokoro' && !kokoro.isUnavailable()) {
-      diag.engine = 'kokoro'
-      return kokoro.speak(text).catch(() => null)
-    }
-    diag.engine = 'system'
-    return null
+    diag.engine = 'jarvis'
+    const recorded = RECORDED.get(item.text)
+    if (recorded) return Promise.resolve(recorded)
+    const job = voiceEngine.speak(item.text)
+    item.job = job
+    generating.add(item)
+    return job.audio.finally(() => generating.delete(item))
   }
 
   /** Start generating an item's audio if it hasn't begun. */
   const prime = (item: Item | undefined) => {
-    if (item && item.audio === undefined) item.audio = synthesise(item.text)
+    if (item && item.audio === undefined) item.audio = synthesise(item)
   }
 
   async function pump(): Promise<void> {
@@ -475,10 +503,10 @@ export function createSpeaker(hooks: SpeakerHooks = {}): Speaker {
         if (!item) break
 
         prime(item)
-        // Exactly one sentence ahead. Priming the whole queue fires every
-        // request at once — four parallel cloud POSTs, or four concurrent
-        // generations against a single ONNX session.
+        // Two pieces ahead: the engine works in order, and a short sentence
+        // before a long one would otherwise leave the long one starting late.
         prime(queue[0])
+        prime(queue[1])
 
         await speakOne(item)
       }
@@ -488,48 +516,95 @@ export function createSpeaker(hooks: SpeakerHooks = {}): Speaker {
     }
   }
 
+  /** A generated piece nobody will now play. */
+  const discard = (item: Item) => {
+    item.job?.cancel()
+    void item.audio?.then((url) => {
+      if (url?.startsWith('blob:')) URL.revokeObjectURL(url)
+    })
+  }
+
   async function speakOne(item: Item): Promise<void> {
     if (cancelled) return
-    setSpeaking(item.text)
-    inFlight++
+    // Counted from the moment sound is due, not while the model works: the
+    // listening loop hears only "Hi Jarvis" while he is audible, and a silent
+    // wait for generation must not cost the person what they say in it.
+    let sounding = false
+    const turn = enterLine()
+    ticket = turn
+    active = item
     try {
-      const url = item.audio ? await item.audio : null
-      if (cancelled) return
-      // A failed generation is not a failed turn — drop to the system voice.
-      const sounded = () => hooks.onSound?.(item.filler ? 'filler' : 'answer')
-      if (url) {
-        await playUrl(url, item.text, sounded)
+      await turn.ready
+      if (cancelled) {
+        discard(item)
         return
       }
-
-      const spoke = await speakNative(item.text, sounded)
-      if (spoke || cancelled) return
-
-      // The OS voice produced no sound. That is not recoverable by retrying it,
-      // so latch it off and rescue this sentence through the bridge's speech
-      // proxy — which already holds an ElevenLabs key borrowed from the MCP
-      // config. Losing the better timbre is a far smaller failure than a
-      // assistant that answers in silence.
-      if (!nativeBroken) {
-        nativeBroken = true
-        diag.nativeBroken = true
-        diag.engine = 'elevenlabs'
-        console.warn('[jarvis] system voice is not producing sound — using the bridge speech proxy from here on')
+      let url = item.audio ? await Promise.race([item.audio, whenCancelled]) : null
+      if (cancelled) {
+        discard(item)
+        return
       }
-      const rescue = await fetchCloudAudio(item.text).catch(() => null)
-      if (rescue && !cancelled) {
-        diag.rescued++
-        await playUrl(rescue, item.text, sounded)
+      // Generated before the engine failed, but the fallback has begun: from
+      // that moment everything is the Windows voice, so the two never alternate.
+      if (url?.startsWith('blob:') && !voiceEngine.isAvailable()) {
+        URL.revokeObjectURL(url)
+        url = null
       }
+      inFlight++
+      sounding = true
+      setSpeaking(item.text)
+      const sounded = () => hooks.onSound?.(item.filler ? 'filler' : 'answer')
+      const entry = {
+        engine: url ? 'jarvis' : 'windows-fallback',
+        chars: item.text.length,
+        asked: item.asked ?? Date.now(),
+        started: 0,
+        ended: 0,
+        genMs: item.job?.ms() ?? 0,
+      }
+      if (url) {
+        await playUrl(url, item.text, () => {
+          entry.started = Date.now()
+          sounded()
+        })
+      } else {
+        // The engine has failed, or was never there: the Windows voice says it.
+        diag.engine = 'windows-fallback'
+        const spoke = await speakNative(item.text, () => {
+          entry.started = Date.now()
+          sounded()
+        })
+        if (!spoke && !cancelled) {
+          diag.nativeBroken = true
+          console.warn('[jarvis] the Windows voice is not producing sound')
+        }
+      }
+      entry.ended = Date.now()
+      diag.played.push(entry)
+      if (diag.played.length > PLAYED_KEPT) diag.played.shift()
     } finally {
-      inFlight--
-      if (!inFlight) quietSince = Date.now()
+      turn.leave()
+      if (ticket === turn) ticket = null
+      if (active === item) active = null
+      if (sounding) {
+        inFlight--
+        if (!inFlight) quietSince = Date.now()
+      }
       if (speaking === item.text) setSpeaking('')
     }
   }
 
-  const speakNative = (text: string, onSound?: () => void) =>
-    new Promise<boolean>((resolve) => {
+  const speakNative = async (text: string, onSound?: () => void): Promise<boolean> => {
+    await voicesLoaded()
+    if (cancelled) return false
+    const voice = pickVoice()
+    if (!voice) {
+      diag.lastError = 'no-offline-voice'
+      diag.failures++
+      console.error('[jarvis] no offline voice on this PC; not speaking')
+      return false
+    }
+    return new Promise<boolean>((resolve) => {
       // Chrome's speechSynthesis wedges after cancel().
       //
       // This is the single most likely reason a whole session goes silent. The
@@ -544,18 +619,8 @@ export function createSpeaker(hooks: SpeakerHooks = {}): Speaker {
       speechSynthesis.resume()
 
       const u = new SpeechSynthesisUtterance(text)
-      const voice = pickVoice()
-      if (voice) u.voice = voice
-      u.lang = voice?.lang ?? 'en-GB'
-      // Deliberate, and deliberately invariant — the character's pace does not
-      // change with stakes, and that steadiness is most of the effect. This
-      // lands around 130 wpm, below the median for film dialogue.
-      u.rate = 0.92
-      // Mid-baritone, and *not* pushed lower for gravitas. The voice is
-      // clarity-weighted rather than chest-weighted; dropping it further reads
-      // as a film-trailer voiceover, which is the wrong character entirely.
-      u.pitch = 0.95
-
+      u.voice = voice
+      u.lang = voice.lang
       // speechSynthesis exposes no amplitude, so drive the reactor from a
       // synthetic envelope. It only has to look like speech, not match it.
       let raf = 0
@@ -579,6 +644,8 @@ export function createSpeaker(hooks: SpeakerHooks = {}): Speaker {
         if (done) return
         done = true
         nativeInFlight = false
+        if (finishNative === finish) finishNative = null
+        if (started) nativeTalking--
         if (watchdog) clearTimeout(watchdog)
         if (keepalive) clearInterval(keepalive)
         cancelAnimationFrame(raf)
@@ -591,18 +658,21 @@ export function createSpeaker(hooks: SpeakerHooks = {}): Speaker {
 
       u.onstart = () => {
         started = true
+        nativeTalking++
         onSound?.()
         diag.started++
         diag.lastError = ''
         if (watchdog) clearTimeout(watchdog)
-        // Chrome stops speaking after roughly fifteen seconds unless the engine
-        // is nudged. A pause/resume pair is the standard keepalive and is
-        // inaudible; without it long answers cut off mid-sentence.
-        keepalive = setInterval(() => {
-          if (done) return
-          speechSynthesis.pause()
-          speechSynthesis.resume()
-        }, 5000)
+        // Chrome stops an *online* voice after roughly fifteen seconds unless
+        // it is nudged. A voice on this PC has no such limit, and pausing one
+        // mid-word is audible as a click and a stumble every five seconds.
+        if (voice.localService === false) {
+          keepalive = setInterval(() => {
+            if (done) return
+            speechSynthesis.pause()
+            speechSynthesis.resume()
+          }, 5000)
+        }
       }
       u.onend = finish
       // Swallowing this was a mistake. When the OS voice fails there is no
@@ -625,8 +695,15 @@ export function createSpeaker(hooks: SpeakerHooks = {}): Speaker {
       // nothing else will ever tell us — no error fires. Un-wedge and try once
       // more; if that also goes nowhere, resolve rather than hang, because a
       // silent sentence is recoverable and a stuck queue is not.
-      watchdog = setTimeout(() => {
+      let busyChecks = 0
+      const unwedge = () => {
         if (done || started) return
+        // Queued behind a sentence that is genuinely being spoken: not wedged.
+        // Cancelling here cut that sentence off.
+        if (nativeTalking > 0 && busyChecks++ < WATCHDOG_BUSY_LIMIT) {
+          watchdog = setTimeout(unwedge, COLD_START_MS)
+          return
+        }
         console.warn('[jarvis] speech did not start — un-wedging the engine')
         speechSynthesis.cancel()
         speechSynthesis.resume()
@@ -638,18 +715,21 @@ export function createSpeaker(hooks: SpeakerHooks = {}): Speaker {
         }
         watchdog = setTimeout(() => {
           if (done || started) return
-          console.error('[jarvis] speech engine is not responding — switching to the cloud voice')
+          console.error('[jarvis] speech engine is not responding')
           diag.failures++
           diag.lastError = diag.lastError || 'no-start'
           finish()
         }, 1500)
-      }, 700)
+      }
+      watchdog = setTimeout(unwedge, COLD_START_MS)
       diag.spoken++
       diag.lastText = text.slice(0, 60)
       diag.voice = u.voice?.name ?? 'default'
       nativeInFlight = true
+      finishNative = finish
       speechSynthesis.speak(u)
     })
+  }
 
   const playUrl = (url: string, text: string, onSound?: () => void) =>
     new Promise<void>((resolve) => {
@@ -661,7 +741,7 @@ export function createSpeaker(hooks: SpeakerHooks = {}): Speaker {
       // see the onplaying handler below.
       diag.spoken++
       diag.lastText = text.slice(0, 60)
-      diag.voice = diag.engine === 'kokoro' ? KOKORO_VOICE : 'ElevenLabs'
+      diag.voice = 'JARVIS Voice'
 
       let read: (() => number) | null = null
       const ctx = outputContext()
@@ -691,12 +771,14 @@ export function createSpeaker(hooks: SpeakerHooks = {}): Speaker {
       tick()
 
       let done = false
+      let sounding = false
       const finish = () => {
         if (done) return
         done = true
         cancelAnimationFrame(raf)
         outLevel = 0.12
-        URL.revokeObjectURL(url)
+        if (sounding) playing--
+        if (url.startsWith('blob:')) URL.revokeObjectURL(url)
         if (currentAudio === audio) currentAudio = null
         resolve()
       }
@@ -704,6 +786,11 @@ export function createSpeaker(hooks: SpeakerHooks = {}): Speaker {
       // SpeechSynthesisUtterance.onstart, and it is what makes the diagnostics
       // verdict — and the T self-test — tell the truth on the premium path.
       audio.onplaying = () => {
+        if (!sounding) {
+          sounding = true
+          playing++
+          diag.maxPlaying = Math.max(diag.maxPlaying, playing)
+        }
         onSound?.()
         diag.started++
         diag.lastError = ''
@@ -728,12 +815,24 @@ export function createSpeaker(hooks: SpeakerHooks = {}): Speaker {
       })
     })
 
-  return {
+  const self: Speaker = {
     say(text) {
+      liveSpeakers.add(self)
       enqueue(text, true)
+    },
+    recorded(url, text) {
+      if (cancelled) return
+      if (!voiceOutput) {
+        diag.muted++
+        return
+      }
+      liveSpeakers.add(self)
+      queue.push({ text, audio: Promise.resolve(url), asked: Date.now() })
+      void pump()
     },
     push(delta) {
       if (cancelled) return
+      liveSpeakers.add(self)
       buffer += delta
 
       // Drain every complete sentence sitting in the buffer.
@@ -744,7 +843,9 @@ export function createSpeaker(hooks: SpeakerHooks = {}): Speaker {
         const candidate = buffer.slice(0, cut)
         // "Mr. Stark" is not two sentences. Leave the text in the buffer and
         // wait for a boundary that actually ends something.
-        if (ABBREVIATION.test(candidate.trimEnd())) {
+        // Nor is the "1." that starts a list item: left to split there, the
+        // number was spoken alone and the next one ran on the end of the item.
+        if (ABBREVIATION.test(candidate.trimEnd()) || isListMarker(candidate)) {
           const rest = buffer.slice(cut)
           if (!SENTENCE_END.test(rest)) break
           // Re-scan from after this false boundary by folding it forward.
@@ -774,14 +875,23 @@ export function createSpeaker(hooks: SpeakerHooks = {}): Speaker {
         buffer = ''
       }
       if (cancelled) return
-      if (!pumping && !queue.length) return
-      await new Promise<void>((resolve) => drained.push(resolve))
+      if (pumping || queue.length) await new Promise<void>((resolve) => drained.push(resolve))
+      liveSpeakers.delete(self)
     },
     cancel() {
       if (cancelled) return
       cancelled = true
+      onCancel()
+      liveSpeakers.delete(self)
       buffer = ''
+      // Nothing generated from here on is ever played, and the engine drops
+      // what it has not started.
+      for (const item of queue) discard(item)
+      for (const item of generating) discard(item)
+      generating.clear()
+      if (active) discard(active)
       queue.length = 0
+      ticket?.leave()
       // Keep the echo tail: the words already in the air still have to be
       // recognised and discarded, even though he has stopped adding to them.
       setSpeaking('')
@@ -796,6 +906,8 @@ export function createSpeaker(hooks: SpeakerHooks = {}): Speaker {
         // Leaving the engine cancelled is what silences every later sentence.
         speechSynthesis.resume()
       }
+      // Its watchdog would otherwise put a cancelled sentence back on the air.
+      finishNative?.()
       if (currentAudio) {
         currentAudio.pause()
         currentAudio = null
@@ -805,51 +917,66 @@ export function createSpeaker(hooks: SpeakerHooks = {}): Speaker {
     },
     level: () => outLevel,
   }
+  return self
 }
 
-/** Only used when USE_ELEVENLABS is on. Bridge proxy first (it already holds
- *  the key), then a direct key, then null to fall back to the native voice. */
-async function fetchCloudAudio(text: string): Promise<string | null> {
-  if (BACKEND === 'bridge') {
-    try {
-      const res = await fetch(`${BRIDGE_HTTP_URL}/tts`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ text }),
-      })
-      if (res.ok) return URL.createObjectURL(await res.blob())
-    } catch {
-      /* fall through */
-    }
-  }
+let preview: Speaker | null = null
 
-  if (env.elevenKey) {
-    try {
-      const res = await fetch(
-        `https://api.elevenlabs.io/v1/text-to-speech/${env.elevenVoiceId}/stream` +
-          `?output_format=mp3_22050_32&optimize_streaming_latency=3`,
-        {
-          method: 'POST',
-          headers: {
-            'xi-api-key': env.elevenKey,
-            'content-type': 'application/json',
-          },
-          body: JSON.stringify({
-            text,
-            model_id: 'eleven_flash_v2_5',
-            voice_settings: {
-              stability: 0.4,
-              similarity_boost: 0.75,
-              speed: 1.05,
-            },
-          }),
-        },
-      )
-      if (res.ok) return URL.createObjectURL(await res.blob())
-    } catch {
-      /* fall through */
-    }
-  }
+/** The fixed lines Settings plays. They name nobody, so previewing is private. */
+export const PREVIEW_LINES = [
+  'Good evening, sir. JARVIS systems are online.',
+  'Diagnostic trouble code P0301 indicates a cylinder-one misfire.',
+  'Registration Golf Kilo five three Uniform Juliett Lima.',
+  'Battery voltage is twelve point six volts.',
+  'I’ve prepared the customer and vehicle record for your confirmation.',
+]
 
-  return null
+/** Plays the fixed lines, taking over from anything being said. Resolves when finished or stopped. */
+export async function previewVoice(): Promise<void> {
+  cancelAllSpeech()
+  const speaker = createSpeaker()
+  preview = speaker
+  for (const line of PREVIEW_LINES) speaker.push(`${line} `)
+  await speaker.end()
+  if (preview === speaker) preview = null
+}
+
+export function stopPreview(): void {
+  preview?.cancel()
+  preview = null
+}
+
+/** The line for the time of day, in the same voice, ready recorded so the loading screen never waits. */
+export function introLine(hour = new Date().getHours()): { url: string; text: string } {
+  const part = hour < 12 ? 'morning' : hour < 18 ? 'afternoon' : 'evening'
+  return { url: `/audio/intro-${part}.wav`, text: `Good ${part}, sir. JARVIS systems are online.` }
+}
+
+/** Speaks the intro, once, without holding up anything else. */
+export function playIntro(): void {
+  const { url, text } = introLine()
+  const s = createSpeaker()
+  s.recorded(url, text)
+  void s.end()
+}
+
+// For the live checks: speak through the real pipeline, from several speakers at once.
+if (typeof window !== 'undefined') {
+  Object.assign(diag, {
+    say: (lines: string[], speakers: number) =>
+      Promise.all(
+        Array.from({ length: Math.max(1, speakers) }, () => {
+          const s = createSpeaker()
+          for (const line of lines) s.push(`${line} `)
+          return s.end().then(() => true)
+        }),
+      ),
+    stop: () => cancelAllSpeech(),
+  })
+}
+
+/** For tests: the spoken form of a text, and a forgotten Windows voice. */
+export const speakableForTest = (text: string) => forSpeech(text)
+export function resetVoiceForTest(): void {
+  cachedVoice = undefined
 }

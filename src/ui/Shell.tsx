@@ -1,32 +1,36 @@
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
-import { useStore, accentFor, type Phase } from '../store'
+import { useStore, accentFor } from '../store'
 import { createPortal } from 'react-dom'
 import { BACKEND } from '../config'
 import { aiReadout } from '../lib/aiReadout'
 import { desktop } from '../lib/desktop'
 import { activeCase, useScan } from '../scanStore'
-import { vehicles } from '../lib/scan/cases'
-import { ANALYSE_PROMPT } from '../lib/scan/context'
-import { pickScanFile } from './ScanWorkspace'
 import { useGarage } from '../garageStore'
+import { useNav, followWorkspaces } from '../navStore'
+import { AUTO_MENU, isCurrent, viewOf, type Area } from '../lib/assistant/navigation'
+import { panelsFor } from '../lib/assistant/layout'
+import { corePlacement, coreTarget, stageTop } from '../lib/assistant/corePlacement'
+import { useAssistant } from '../assistantStore'
+import { useReveal, atEdge, NAV_LINGER_MS } from '../revealStore'
+import { AutomotiveOverview } from './AutomotiveOverview'
+import { moveFocus } from '../lib/assistant/keys'
+import { SettingsPage } from './SettingsPage'
+import { LibraryPage } from './LibraryPage'
 
 /**
- * The workshop console: everything fixed around the reactor.
+ * Everything fixed around the reactor, by area (navStore):
  *
- * Laid out from design/jarvis-automotive-ui-mockup.png — top bar, navigation
- * and clock on the left, live system status beside it, vehicles and quick
- * tools on the right. The conversation itself is InputDeck.tsx; the reactor is
- * the 3D scene behind both.
+ * - Home: the assistant. The core, a small status line, the conversation and
+ *   its result blocks (InputDeck.tsx, AssistantHud.tsx) — nothing else.
+ * - Automotive: every workshop tool, as before — its own menu, Vehicle
+ *   Diagnostics (ScanWorkspace.tsx) and Garage Records (GarageRecords.tsx) in
+ *   the middle, recent vehicles, quick tools and the workbook on the right.
+ * - Library and Settings: pages of their own (LibraryPage, SettingsPage).
  *
- * Every status shown here is read from real state. The mockup's "Database
- * Connected" describes a system that does not exist: cases are kept in this
- * browser, and the row says exactly that. The vehicle list is built from saved
- * cases, not filled with sample cars.
- *
- * Diagnostics, Vehicles and Reports open the scan workspace (ScanWorkspace.tsx);
- * Records opens Garage Records (GarageRecords.tsx), in the same place.
- * Sections the console will still grow into (the workshop tools) are present
- * but marked as coming, so nothing has to move when they arrive.
+ * A slim dock moves between them and fades back while a conversation is
+ * under way. Every status shown is read from real state: cases are kept in
+ * this browser and the row says exactly that; the vehicle list is built from
+ * saved cases, not filled with sample cars.
  */
 
 /* ------------------------------------------------------------------- icons */
@@ -132,16 +136,6 @@ export function Icon({ name, size = 20 }: { name: keyof typeof PATHS; size?: num
 
 type Level = 'ok' | 'busy' | 'warn' | 'off'
 
-const phaseText: Record<Phase, string> = {
-  offline: 'OFFLINE',
-  boot: 'INITIALISING',
-  dormant: 'SYSTEM READY',
-  waking: 'ONLINE',
-  listening: 'LISTENING',
-  thinking: 'PROCESSING',
-  tooling: 'ACCESSING SYSTEMS',
-  speaking: 'RESPONDING',
-}
 
 
 
@@ -249,7 +243,7 @@ function StatusRow({ label, state }: { label: string; state: [string, Level] }) 
   )
 }
 
-function SystemStatus({ onMicRetry }: { onMicRetry: () => void }) {
+export function SystemStatus({ onMicRetry }: { onMicRetry: () => void }) {
   const sys = useSystems()
   const scan = useScan(activeCase)
   const saved = useScan((s) => s.cases.length)
@@ -284,93 +278,38 @@ function SystemStatus({ onMicRetry }: { onMicRetry: () => void }) {
 
 /* -------------------------------------------------------------- top + nav */
 
-const TABS = [
-  { id: 'assistant', label: 'AI Assistant', live: true },
-  { id: 'diagnostics', label: 'Vehicle Diagnostics', live: true },
-  { id: 'records', label: 'Garage Records', live: true },
-  { id: 'workshop', label: 'Workshop Tools', live: false },
-] as const
+const AREA_TITLE: Record<Area, string> = {
+  home: 'Home',
+  automotive: 'Automotive',
+  library: 'Library',
+  settings: 'Settings',
+}
 
-function TopBar({ onTalk }: { onTalk: () => void }) {
+/**
+ * Outside Home, a slim header: the area's name beside the small core, the
+ * microphone's state only when it has something to say, and Exit.
+ */
+function PageHeader({ onMicRetry }: { onMicRetry: () => void }) {
   const sys = useSystems()
-  const scanOpen = useScan((s) => s.open)
-  const recordsOpen = useGarage((s) => s.open)
-  const current = scanOpen ? 'diagnostics' : recordsOpen ? 'records' : 'assistant'
-  const go = (id: string) => {
-    if (id === 'records') return useGarage.getState().show()
-    useGarage.getState().hide()
-    return id === 'diagnostics' ? useScan.getState().show() : useScan.getState().hide()
-  }
-  const tuning = useStore((s) => s.tuning)
-  const setTuning = useStore((s) => s.setTuning)
-  const listening = sys.phase === 'listening' || sys.phase === 'waking'
-  const [label, level] = sys.ai
-
+  const area = useNav((s) => s.area)
   return (
-    <header className="ax-top">
-      <div className="ax-brand">
-        <span className="ax-brand-mark">JARVIS</span>
-        <span className="ax-brand-sub">Automotive</span>
-      </div>
-
-      <nav className="ax-tabs" aria-label="Sections">
-        {TABS.map((t, i) => (
-          <span key={t.id} className="ax-tab-wrap">
-            {i > 0 && <span className="ax-tab-sep" aria-hidden />}
-            <button
-              type="button"
-              className={`ax-tab ${t.id === current ? 'on' : ''}`}
-              aria-current={t.id === current ? 'page' : undefined}
-              aria-disabled={!t.live || !sys.up}
-              title={t.live ? undefined : 'Coming soon'}
-              onClick={t.live && sys.up ? () => go(t.id) : undefined}
-            >
-              {t.label}
-            </button>
-          </span>
-        ))}
-      </nav>
-
-      <div className="ax-top-right">
-        {sys.up && !sys.voiceMode && (
-          <span className="ax-online ax-voice-off" role="status">
-            <span className="ax-sys-dot" />
-            VOICE MODE OFF
-          </span>
+    <header className="ax-head">
+      <span className="ax-head-title">{AREA_TITLE[area]}</span>
+      <span className="ax-head-right">
+        {sys.up && !sys.voiceMode && <span className="ax-head-note">Voice Mode off</span>}
+        {sys.micFailed ? (
+          <button type="button" className="ax-head-note ax-warn" onClick={onMicRetry} title="Full status is in Settings">
+            Microphone: {sys.input[0].replace(/^Not hearing · /, '')} · Retry
+          </button>
+        ) : (
+          sys.micChip && (
+            <span className="ax-head-note" role="status" aria-live="polite">
+              {sys.micChip[0].charAt(0) + sys.micChip[0].slice(1).toLowerCase()}
+            </span>
+          )
         )}
-        <span className={`ax-online ax-${level}`}>
-          <span className="ax-sys-dot" />
-          {label}
-        </span>
-        {sys.micChip && (
-          <span className={`ax-online ax-${sys.micChip[1]} ax-mic-state`} role="status" aria-live="polite">
-            <span className="ax-sys-dot" />
-            {sys.micChip[0]}
-          </span>
-        )}
-        <button
-          type="button"
-          className={`ax-icon-btn ${listening ? 'on' : ''}`}
-          onClick={onTalk}
-          disabled={!sys.up || !sys.voiceMode}
-          title={sys.voiceMode ? 'Talk to JARVIS (Space)' : 'Voice Mode is off'}
-          aria-label={sys.voiceMode ? 'Talk to JARVIS' : 'Voice Mode is off'}
-        >
-          <Icon name="mic" />
-        </button>
-        <button
-          type="button"
-          className={`ax-icon-btn ${tuning ? 'on' : ''}`}
-          onClick={() => setTuning(!tuning)}
-          disabled={!sys.up}
-          aria-expanded={tuning}
-          title="Voice settings"
-          aria-label="Voice settings"
-        >
-          <Icon name="gear" />
-        </button>
         <ExitButton />
-      </div>
+      </span>
     </header>
   )
 }
@@ -385,7 +324,7 @@ const EXIT_TIP = 'Exit JARVIS: stops everything, including “Hey Jarvis”. To 
  * title bar, so this is the only way out on screen: with Always Ready on it
  * asks first and offers Close to tray, and it names any unsaved work.
  */
-function ExitButton() {
+function ExitButton({ labelled = false }: { labelled?: boolean }) {
   const exit = desktop()?.exit
   const closeToTray = desktop()?.closeToTray
   const [ask, setAsk] = useState<{ unsaved: string[]; alwaysReady: boolean } | null>(null)
@@ -438,15 +377,16 @@ function ExitButton() {
       <button
         type="button"
         ref={button}
-        className="ax-icon-btn ax-exit"
+        className={labelled ? 'ax-dock-item ax-exit' : 'ax-icon-btn ax-exit'}
         onClick={() => void go(false)}
         onKeyDown={ownKeys}
         disabled={busy}
         aria-label="Exit JARVIS"
         aria-describedby="ax-exit-tip"
-        data-tip="Exit JARVIS"
+        data-tip={labelled ? undefined : 'Exit JARVIS'}
       >
-        <Icon name="power" />
+        <Icon name="power" size={labelled ? 20 : 20} />
+        {labelled && <span>Exit</span>}
       </button>
       <span id="ax-exit-tip" className="ax-sr-only">
         {EXIT_TIP}
@@ -508,297 +448,206 @@ function ExitButton() {
   )
 }
 
-function SideNav() {
-  const up = useStore((s) => s.phase !== 'offline' && s.phase !== 'boot')
-  const setTuning = useStore((s) => s.setTuning)
-  const setDraft = useStore((s) => s.setDraft)
-  const scanOpen = useScan((s) => s.open)
-  const scanTab = useScan((s) => s.tab)
-  const hasCase = useScan((s) => s.activeId !== null)
-  const show = useScan((s) => s.show)
-  const hideScan = useScan((s) => s.hide)
-  const recordsOpen = useGarage((s) => s.open)
-  const hide = () => {
-    hideScan()
-    useGarage.getState().hide()
+const DOCK: { area: Area; icon: keyof typeof PATHS; label: string }[] = [
+  { area: 'home', icon: 'home', label: 'Home' },
+  { area: 'automotive', icon: 'car', label: 'Automotive' },
+  { area: 'library', icon: 'history', label: 'Library' },
+  { area: 'settings', icon: 'gear', label: 'Settings' },
+]
+
+/**
+ * The four places. On Home it is hidden until asked for — the pointer at an
+ * edge of the window, or Tab — and goes again once the pointer and focus have
+ * left it. Everywhere else it stays. Arrow keys move along it; Exit is at its
+ * foot, so it is never more than one reveal away.
+ */
+function NavDock({ shown }: { shown: boolean }) {
+  const area = useNav((s) => s.area)
+  const go = useNav((s) => s.go)
+  const phase = useStore((s) => s.phase)
+  const up = phase !== 'offline' && phase !== 'boot'
+  const items = useRef<(HTMLButtonElement | null)[]>([])
+  const keys = (e: ReactKeyboardEvent, i: number) => {
+    // Space and Enter are global talk keys (App.tsx): here they press the button.
+    if (e.key === ' ' || e.key === 'Enter') return e.stopPropagation()
+    const to = moveFocus(i, e.key, DOCK.length)
+    if (to === null) return
+    e.preventDefault()
+    items.current[to]?.focus()
   }
-
-  const items: { icon: keyof typeof PATHS; label: string; act?: () => void; on?: boolean }[] = [
-    { icon: 'home', label: 'Home', on: !scanOpen && !recordsOpen, act: hide },
-    { icon: 'chat', label: 'Chat', act: () => setDraft(useStore.getState().draft, true) },
-    { icon: 'car', label: 'Diagnostics', on: scanOpen && scanTab !== 'cases' && scanTab !== 'report', act: () => show('findings') },
-    { icon: 'db', label: 'Vehicles', on: scanOpen && scanTab === 'cases', act: () => show('cases') },
-    { icon: 'report', label: 'Reports', on: scanOpen && scanTab === 'report', act: () => show(hasCase ? 'report' : 'cases') },
-    { icon: 'customers', label: 'Records', on: recordsOpen, act: () => useGarage.getState().show() },
-    { icon: 'wrench', label: 'Tools' },
-    { icon: 'gear', label: 'Settings', act: () => setTuning(true) },
-  ]
-
   return (
-    <nav className="ax-nav" aria-label="Main">
-      {items.map((it) => {
-        const live = it.on || (it.act && up)
+    <nav className={`ax-dock ${shown ? 'shown' : ''}`} aria-label="Main" aria-hidden={!shown || undefined} inert={!shown || undefined}>
+      {DOCK.map((d, i) => {
+        const on = d.area === area
         return (
           <button
-            key={it.label}
+            key={d.area}
+            ref={(el) => {
+              items.current[i] = el
+            }}
             type="button"
-            className={`ax-nav-item ${it.on ? 'on' : ''}`}
-            aria-current={it.on ? 'page' : undefined}
-            aria-disabled={!live}
-            title={live ? undefined : it.act ? 'Available once JARVIS is online' : 'Coming soon'}
-            onClick={live ? it.act : undefined}
+            className={`ax-dock-item ${on ? 'on' : ''}`}
+            aria-current={on ? 'page' : undefined}
+            aria-disabled={!up}
+            title={up ? undefined : 'Available once JARVIS is online'}
+            onKeyDown={(e) => keys(e, i)}
+            onClick={up ? () => go(d.area) : undefined}
           >
-            <Icon name={it.icon} size={22} />
-            <span>{it.label}</span>
+            <Icon name={d.icon} size={20} />
+            <span>{d.label}</span>
           </button>
         )
       })}
+      <span className="ax-dock-sep" aria-hidden />
+      <ExitButton labelled />
     </nav>
   )
 }
 
-/* ------------------------------------------------------------ clock + car */
-
-function Clock() {
-  const phase = useStore((s) => s.phase)
-  const [now, setNow] = useState(() => new Date())
-  useEffect(() => {
-    const id = setInterval(() => setNow(new Date()), 10_000)
-    return () => clearInterval(id)
-  }, [])
-
-  // en-GB on purpose — this is a UK workshop, and "OCT 25" reads as American.
-  const date = now
-    .toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })
-    .replace(/,/g, '')
-    .toUpperCase()
-  const time = now.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
-
-  return (
-    <div className="ax-clock">
-      <div className="ax-clock-date">{date}</div>
-      <div className="ax-clock-time">{time}</div>
-      <div className="ax-clock-state">{phaseText[phase]}</div>
-    </div>
-  )
-}
-
-/** A front-on saloon in wireframe, headlights lit in the accent. */
-function CarSilhouette() {
-  return (
-    <svg className="ax-car" viewBox="0 0 260 150" aria-hidden>
-      <defs>
-        <linearGradient id="axCarBody" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stopColor="#0d2238" />
-          <stop offset="1" stopColor="#030a14" />
-        </linearGradient>
-        <radialGradient id="axCarLamp">
-          <stop offset="0" stopColor="#e8fbff" />
-          <stop offset="0.4" stopColor="var(--accent)" />
-          <stop offset="1" stopColor="var(--accent)" stopOpacity="0" />
-        </radialGradient>
-      </defs>
-      {/* glow on the floor */}
-      <ellipse cx="130" cy="140" rx="118" ry="8" fill="url(#axCarLamp)" opacity="0.35" />
-      {/* body */}
-      <path
-        className="ax-car-body"
-        d="M22 112 C20 92 26 82 40 76 L62 70 L86 34 C90 28 96 26 104 26 L156 26 C164 26 170 28 174 34 L198 70 L220 76 C234 82 240 92 238 112 L236 126 L24 126 Z"
-        fill="url(#axCarBody)"
-      />
-      {/* windscreen */}
-      <path className="ax-car-line" d="M70 70 L92 36 C94 33 98 32 104 32 L156 32 C162 32 166 33 168 36 L190 70 Z" />
-      {/* bonnet creases */}
-      <path className="ax-car-line dim" d="M62 70 L198 70 M96 78 L112 104 M164 78 L148 104" />
-      {/* headlights */}
-      <path className="ax-car-lamp" d="M34 88 L74 92 L70 98 L36 96 Z" />
-      <path className="ax-car-lamp" d="M226 88 L186 92 L190 98 L224 96 Z" />
-      {/* grille */}
-      <path className="ax-car-line" d="M104 96 L156 96 L150 114 L110 114 Z" />
-      <path className="ax-car-line dim" d="M108 102 H152 M110 108 H150" />
-      {/* lower intake + wheels */}
-      <path className="ax-car-line dim" d="M40 116 L82 116 M178 116 L220 116" />
-      <rect className="ax-car-tyre" x="30" y="122" width="26" height="14" rx="3" />
-      <rect className="ax-car-tyre" x="204" y="122" width="26" height="14" rx="3" />
-    </svg>
-  )
-}
-
-/* ------------------------------------------------------- reactor labels */
-
-/** The wordmark in the reactor and the three readouts beside it. */
-function ReactorLabels() {
-  const sys = useSystems()
-  const voice = !sys.up
-    ? 'STANDBY'
-    : !sys.voiceMode
-      ? 'MODE OFF'
-      : sys.input[1] === 'busy'
-        ? 'LISTENING'
-        : sys.output[1] === 'busy'
-          ? 'SPEAKING'
-          : 'READY'
-  return (
-    <>
-      <div className="ax-reactor-mark" aria-hidden>
-        JARVIS
-      </div>
-      <ul className="ax-reactor-tags" aria-label="Live status">
-        <li className={`ax-${sys.ai[1]}`}>AI {sys.ai[0].toUpperCase()}</li>
-        <li className={sys.up && sys.voiceMode ? 'ax-ok' : 'ax-off'}>VOICE {voice}</li>
-        <li className={sys.up ? 'ax-busy' : 'ax-off'}>{phaseText[sys.phase]}</li>
-      </ul>
-    </>
-  )
-}
-
-/* ---------------------------------------------------------- right column */
-
-function RecentVehicles() {
-  const cases = useScan((s) => s.cases)
-  const activeId = useScan((s) => s.activeId)
-  const up = useStore((s) => s.phase !== 'offline' && s.phase !== 'boot')
-  const list = vehicles(cases).slice(0, 4)
-  const open = (id: string) => {
-    useScan.getState().select(id)
-    useScan.getState().show('findings')
+/** Automotive's own menu: every workshop view, each one the existing workspace. */
+function AutoMenu() {
+  const go = useNav((s) => s.go)
+  const scanOpen = useScan((s) => s.open)
+  const scanTab = useScan((s) => s.tab)
+  const recordsOpen = useGarage((s) => s.open)
+  const recordsTab = useGarage((s) => s.tab)
+  const now = viewOf({ scanOpen, scanTab, recordsOpen, recordsTab })
+  const items = useRef<(HTMLButtonElement | null)[]>([])
+  const keys = (e: ReactKeyboardEvent, i: number) => {
+    if (e.key === ' ' || e.key === 'Enter') return e.stopPropagation()
+    const to = moveFocus(i, e.key, AUTO_MENU.length)
+    if (to === null) return
+    e.preventDefault()
+    items.current[to]?.focus()
   }
   return (
-    <section className="ax-panel ax-vehicles" aria-label="Recent vehicles">
-      <div className="ax-panel-head">
-        <h2 className="ax-h">Recent Vehicles</h2>
-        <button
-          type="button"
-          className="ax-link"
-          aria-disabled={!up || !cases.length}
-          onClick={up && cases.length ? () => useScan.getState().show('cases') : undefined}
-        >
-          View All
-        </button>
-      </div>
-      {list.length ? (
-        <ul className="ax-veh-list">
-          {list.map((v) => (
-            <li key={v.key}>
+    <nav className="ax-auto-menu" aria-label="Automotive">
+      <ul>
+        {AUTO_MENU.map((m, i) => {
+          const on = isCurrent(m.view, now)
+          return (
+            <li key={m.label}>
               <button
+                ref={(el) => {
+                  items.current[i] = el
+                }}
                 type="button"
-                className={`ax-veh ${v.latest.id === activeId ? 'on' : ''}`}
-                aria-disabled={!up}
-                onClick={up ? () => open(v.latest.id) : undefined}
-                title="Reopen the latest case for this vehicle"
+                className={`ax-auto-item ${on ? 'on' : ''}`}
+                aria-current={on ? 'page' : undefined}
+                title={m.hint}
+                onKeyDown={(e) => keys(e, i)}
+                onClick={() => go('automotive', m.view)}
               >
-                <Icon name="car" size={22} />
-                <span className="ax-veh-text">
-                  <span className="ax-veh-name">
-                    {v.label}
-                    {v.sample && <span className="sw-sample">Sample</span>}
-                  </span>
-                  <span className="ax-veh-sub">
-                    {v.latest.report.dtcs.length
-                      ? v.latest.report.dtcs.slice(0, 3).map((d) => d.code).join(' · ')
-                      : 'No codes'}
-                    {v.count > 1 && ` · ${v.count} scans`}
-                  </span>
-                </span>
+                {m.label}
               </button>
             </li>
-          ))}
-        </ul>
-      ) : (
-        <div className="ax-empty">
-          <Icon name="car" size={30} />
-          <p>No vehicles yet</p>
-          <span>Vehicles you import scans for will appear here.</span>
-        </div>
-      )}
-    </section>
-  )
-}
-
-/**
- * Each live tool starts a question in the composer for the user to finish —
- * a code, a symptom, a pasted report. Sending a half question on their behalf
- * would waste a turn; filling the box and handing them the cursor does not.
- */
-const TOOLS: {
-  icon: keyof typeof PATHS
-  title: string
-  sub: string
-  prompt?: string
-  act?: 'import' | 'analyse' | 'history'
-  why?: string
-  tone?: 'amber' | 'green'
-}[] = [
-  { icon: 'report', title: 'Import XTOOL', sub: 'PDF / CSV', act: 'import' },
-  { icon: 'chip', title: 'Scan Analysis', sub: 'AI Diagnostic', prompt: 'Analyse this scan data: ', act: 'analyse' },
-  { icon: 'engine', title: 'DTC Lookup', sub: 'Fault Codes', prompt: 'Explain fault code ', tone: 'amber' },
-  { icon: 'graph', title: 'Live Data Help', sub: 'Explain Data', prompt: 'Help me interpret this live data: ', tone: 'green' },
-  { icon: 'wrench', title: 'Repair Guidance', sub: 'Step by Step', prompt: 'Give me step-by-step repair guidance for ' },
-  { icon: 'history', title: 'Vehicle History', sub: 'Past Scans', act: 'history' },
-]
-
-function QuickTools({ onAsk }: { onAsk: (q: string) => void }) {
-  const up = useStore((s) => s.phase !== 'offline' && s.phase !== 'boot')
-  const setDraft = useStore((s) => s.setDraft)
-  const hasCase = useScan((s) => s.activeId !== null)
-  // With a scan open, Scan Analysis analyses it; without one it starts a
-  // question for pasted data, as it always has.
-  const run = (t: (typeof TOOLS)[number]) => {
-    if (t.act === 'import') return pickScanFile()
-    if (t.act === 'history') return useScan.getState().show('cases')
-    if (t.act === 'analyse' && hasCase) return onAsk(ANALYSE_PROMPT)
-    if (t.prompt) setDraft(t.prompt, true)
-  }
-  return (
-    <section className="ax-panel ax-tools" aria-label="Quick tools">
-      <div className="ax-panel-head">
-        <h2 className="ax-h">Quick Tools</h2>
-      </div>
-      <div className="ax-tool-grid">
-        {TOOLS.map((t) => {
-          const live = (!!t.prompt || !!t.act) && up
-          return (
-            <button
-              key={t.title}
-              type="button"
-              className={`ax-tool ${t.tone ? `ax-tone-${t.tone}` : ''}`}
-              aria-disabled={!live}
-              title={t.why ?? (live ? undefined : 'Available once JARVIS is online')}
-              onClick={live ? () => run(t) : undefined}
-            >
-              <Icon name={t.icon} size={30} />
-              <span className="ax-tool-title">{t.title}</span>
-              <span className="ax-tool-sub">{t.sub}</span>
-            </button>
           )
         })}
-      </div>
-    </section>
+      </ul>
+    </nav>
   )
 }
 
 /* ------------------------------------------------------------------ shell */
 
-export function Shell({ onTalk, onAsk, onMicRetry }: { onTalk: () => void; onAsk: (q: string) => void; onMicRetry: () => void }) {
+/**
+ * Where the core goes (corePlacement), told to the scene and to the page.
+ * The scene eases there; the page lays the result stage out under it through
+ * --core-x/-y/-r and --stage-top, so nothing overlaps the core.
+ */
+function useCorePlacement(area: Area, presenting: boolean) {
+  const [size, setSize] = useState(() => ({ w: globalThis.innerWidth || 1366, h: globalThis.innerHeight || 768 }))
+  useEffect(() => {
+    const on = () => setSize({ w: window.innerWidth, h: window.innerHeight })
+    window.addEventListener('resize', on)
+    return () => window.removeEventListener('resize', on)
+  }, [])
+  useEffect(() => {
+    const place = corePlacement(area, presenting, size.w, size.h)
+    Object.assign(coreTarget, place)
+    const st = document.documentElement.style
+    st.setProperty('--core-x', `${Math.round(place.x)}px`)
+    st.setProperty('--core-y', `${Math.round(place.y)}px`)
+    st.setProperty('--core-r', `${Math.round(place.r)}px`)
+    st.setProperty('--stage-top', `${stageTop(place)}px`)
+  }, [area, presenting, size])
+}
+
+/** On Home: the dock comes out for the pointer at an edge, or Tab, and lingers a little. */
+function useDockReveal(area: Area): boolean {
+  const nav = useReveal((s) => s.nav)
+  const setNav = useReveal((s) => s.setNav)
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  useEffect(() => {
+    if (area !== 'home') return
+    const later = () => {
+      if (timer.current) clearTimeout(timer.current)
+      timer.current = setTimeout(() => {
+        const dock = document.querySelector('.ax-dock')
+        // Kept while the pointer is on it or focus is in it.
+        if (dock?.matches(':hover, :focus-within')) return later()
+        setNav(false)
+      }, NAV_LINGER_MS)
+    }
+    const move = (e: PointerEvent) => {
+      if (atEdge(e.clientX, e.clientY, window.innerWidth, window.innerHeight)) {
+        setNav(true)
+        later()
+      }
+    }
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== 'Tab' || e.ctrlKey || e.metaKey || e.altKey) return
+      if (useReveal.getState().nav) return later()
+      // First Tab on the bare screen brings the dock out and into focus.
+      const t = e.target as HTMLElement | null
+      if (t && t !== document.body && t.tagName !== 'HTML') return
+      e.preventDefault()
+      setNav(true)
+      later()
+      requestAnimationFrame(() => document.querySelector<HTMLButtonElement>('.ax-dock .ax-dock-item')?.focus())
+    }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('keydown', key)
+    return () => {
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('keydown', key)
+      if (timer.current) clearTimeout(timer.current)
+    }
+  }, [area, setNav])
+  return area !== 'home' || nav
+}
+
+export function Shell({ onAsk, onMicRetry }: { onAsk: (q: string) => void; onMicRetry: () => void }) {
   const phase = useStore((s) => s.phase)
   const ui = useStore((s) => s.ui)
+  const area = useNav((s) => s.area)
+  const scanOpen = useScan((s) => s.open)
+  const recordsOpen = useGarage((s) => s.open)
+  const presenting = useAssistant((s) => s.currentId !== null)
+  const show = panelsFor(area, { scanOpen, recordsOpen })
+  const dock = useDockReveal(area)
+  useCorePlacement(area, presenting && area === 'home')
+
+  // The layout of everything outside this component (the workspaces, the
+  // presence layer) follows the area through CSS: html[data-area].
+  useEffect(() => {
+    document.documentElement.dataset.area = area
+  }, [area])
+  // A workspace opening by itself (an import, a Garage Records command, a
+  // preview to confirm) brings Automotive forward.
+  useEffect(() => followWorkspaces(), [])
 
   return (
     <div
-      className={`ax ${phase === 'offline' || phase === 'boot' ? 'ax-cold' : ''}`}
+      className={`ax ax-area-${area} ${phase === 'offline' || phase === 'boot' ? 'ax-cold' : ''}`}
       style={{ ['--accent' as string]: accentFor(phase, ui) }}
     >
-      <div className="ax-floor" aria-hidden />
-      {ui.chrome.brand && <TopBar onTalk={onTalk} />}
-      <SideNav />
-      <CarSilhouette />
-      <Clock />
-      {ui.chrome.systems && <SystemStatus onMicRetry={onMicRetry} />}
-      {ui.reactor.visible && <ReactorLabels />}
-      <aside className="ax-right">
-        <RecentVehicles />
-        <QuickTools onAsk={onAsk} />
-      </aside>
+      {area !== 'home' && ui.chrome.brand && <PageHeader onMicRetry={onMicRetry} />}
+      <NavDock shown={dock} />
+      {show.has('autoMenu') && <AutoMenu />}
+      {show.has('overview') && <AutomotiveOverview onAsk={onAsk} />}
+      {show.has('settings') && <SettingsPage onMicRetry={onMicRetry} />}
+      {show.has('library') && <LibraryPage />}
     </div>
   )
 }

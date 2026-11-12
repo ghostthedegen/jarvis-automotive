@@ -417,6 +417,13 @@ export async function runCommand(cmd: GarageCommand, source: Source, uploadRecei
       return (await propose(action, p.source, cmd.check, readBack)).spoken
     }
     case 'confirm':
+      // A change is only confirmed by voice while its preview is on screen.
+      // Moved away to another area (Home, Library, Settings) or with Garage
+      // Records closed, the preview comes back first and nothing is written.
+      if (g.pending && !g.open) {
+        g.show()
+        return 'The change is back on screen, sir. Check it, then say confirm.'
+      }
       return (await commit()).spoken
     case 'cancel':
       g.cancel()

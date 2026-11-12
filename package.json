@@ -29,6 +29,8 @@
     "desktop:update-test": "node desktop/scripts/update-test-win.mjs",
     "desktop:standalone-test": "node desktop/scripts/standalone-test-win.mjs",
     "desktop:always-ready-test": "node desktop/scripts/always-ready-test-win.mjs",
+    "desktop:tray-test": "node desktop/scripts/tray-lifecycle-win.mjs",
+    "desktop:voice-test": "node desktop/scripts/voice-engine-live-win.mjs",
     "desktop:wake-accuracy": "node desktop/scripts/wake-accuracy-win.mjs"
   },
   "dependencies": {

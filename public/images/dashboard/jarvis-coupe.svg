@@ -1,0 +1,125 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 520 280" role="img" aria-label="Futuristic sports coupe, front view">
+  <!-- Original JARVIS artwork. No manufacturer's design, badge or logo.
+       The left half is drawn once and mirrored about x=260.
+       All ids start jvc- so nothing can collide if this is ever inlined. -->
+  <defs>
+    <linearGradient id="jvc-body" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2b4564"/>
+      <stop offset="0.3" stop-color="#16263d"/>
+      <stop offset="0.62" stop-color="#0a1423"/>
+      <stop offset="1" stop-color="#03070e"/>
+    </linearGradient>
+    <linearGradient id="jvc-hood" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3a5b80"/>
+      <stop offset="0.45" stop-color="#1a2d47"/>
+      <stop offset="1" stop-color="#0b1626"/>
+    </linearGradient>
+    <linearGradient id="jvc-fender" x1="1" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#20364f"/>
+      <stop offset="0.55" stop-color="#101d30"/>
+      <stop offset="1" stop-color="#050a13"/>
+    </linearGradient>
+    <linearGradient id="jvc-glass" x1="0" y1="0" x2="0.35" y2="1">
+      <stop offset="0" stop-color="#0d2238"/>
+      <stop offset="0.55" stop-color="#061220"/>
+      <stop offset="1" stop-color="#0f3a55"/>
+    </linearGradient>
+    <linearGradient id="jvc-lamp" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#27c8ff"/>
+      <stop offset="0.5" stop-color="#d9f9ff"/>
+      <stop offset="1" stop-color="#ffffff"/>
+    </linearGradient>
+    <linearGradient id="jvc-streak" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#7fe0ff" stop-opacity="0"/>
+      <stop offset="0.6" stop-color="#9fe9ff" stop-opacity="0.75"/>
+      <stop offset="1" stop-color="#7fe0ff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="jvc-tyre" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#01030a"/>
+      <stop offset="0.5" stop-color="#101a28"/>
+      <stop offset="1" stop-color="#01030a"/>
+    </linearGradient>
+    <radialGradient id="jvc-floor">
+      <stop offset="0" stop-color="#3fd0ff" stop-opacity="0.55"/>
+      <stop offset="0.55" stop-color="#1b8fd6" stop-opacity="0.18"/>
+      <stop offset="1" stop-color="#1b8fd6" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="jvc-glow" x="-30%" y="-120%" width="160%" height="340%">
+      <feGaussianBlur stdDeviation="5"/>
+    </filter>
+
+    <g id="jvc-half">
+      <!-- tyre, seen head-on under the wheel arch -->
+      <path d="M46 192 h52 q6 0 7 7 l3 54 q0 9 -9 9 h-52 q-9 0 -9 -9 l1 -54 q0 -7 7 -7 z" fill="url(#jvc-tyre)"/>
+      <path d="M58 200 v54 M72 200 v54 M86 200 v54" stroke="#233347" stroke-width="1.2" opacity="0.7"/>
+      <path d="M44 262 H104" stroke="#47bbe8" stroke-opacity="0.5" stroke-width="1"/>
+
+      <!-- flank and front wing -->
+      <path d="M260 244 L104 246 L52 240 C38 238 31 230 30 216 L28 188 C28 170 40 156 62 148 L104 134 L158 128 L260 126 Z" fill="url(#jvc-fender)"/>
+
+      <!-- cabin: roof, A-pillar -->
+      <path d="M260 42 C226 42 194 44 174 50 C162 54 154 62 146 74 L120 124 C116 133 122 138 132 138 L260 140 Z" fill="url(#jvc-body)"/>
+      <!-- windscreen -->
+      <path d="M260 52 C230 52 202 54 182 59 C173 62 167 68 161 78 L138 126 C135 132 138 134 144 134 L260 136 Z" fill="url(#jvc-glass)"/>
+      <!-- windscreen reflection -->
+      <path d="M228 58 L202 60 L164 130 L188 131 Z" fill="#6fdcff" opacity="0.1"/>
+      <path d="M182 59 C173 62 167 68 161 78 L138 126" fill="none" stroke="#4bbfe8" stroke-opacity="0.55" stroke-width="1.2"/>
+      <!-- wing mirror -->
+      <path d="M120 124 L88 116 C82 115 79 119 82 124 L88 130 C91 133 98 134 104 134 L122 134 Z" fill="url(#jvc-body)" stroke="#3f6a8c" stroke-opacity="0.6" stroke-width="0.8"/>
+      <path d="M86 121 L112 127" stroke="#6fdcff" stroke-opacity="0.6" stroke-width="1"/>
+
+      <!-- bonnet, falling to the nose -->
+      <path d="M260 136 L151 134 C132 134 118 137 104 142 L76 152 C96 160 120 176 142 196 L260 200 Z" fill="url(#jvc-hood)"/>
+      <!-- bonnet creases and highlights -->
+      <path d="M214 137 C210 158 204 178 197 198" fill="none" stroke="#7fd8f8" stroke-opacity="0.45" stroke-width="1.1"/>
+      <path d="M180 135 C166 150 154 170 146 194" fill="none" stroke="#7fd8f8" stroke-opacity="0.22" stroke-width="1"/>
+      <path d="M120 146 L238 150" stroke="url(#jvc-streak)" stroke-width="2.2"/>
+      <!-- wing shoulder -->
+      <path d="M34 178 C42 164 56 154 76 150 L104 141" fill="none" stroke="#8fe4ff" stroke-opacity="0.5" stroke-width="1.3"/>
+
+      <!-- headlight: a single swept blade with its housing -->
+      <path d="M56 176 C68 170 82 166 98 164 L150 196 C144 199 136 199 128 197 L72 186 C62 184 56 181 56 176 Z" fill="#050c17" stroke="#1f4a68" stroke-width="0.8"/>
+      <path d="M70 177 C80 173 90 171 100 170 L141 195 L128 194 L78 182 C72 181 68 179 70 177 Z" fill="url(#jvc-lamp)"/>
+            <path d="M90 176 L134 193" stroke="#0a2336" stroke-width="1.1"/>
+
+      <!-- nose and bumper -->
+      <path d="M260 200 L142 196 L150 208 L170 214 L260 216 Z" fill="#0d1a2b"/>
+      <path d="M260 200 L142 196" stroke="#6fd4f7" stroke-opacity="0.55" stroke-width="1.2"/>
+
+      <!-- centre intake -->
+      <path d="M260 218 L176 217 L186 240 C188 243 192 244 196 244 L260 244 Z" fill="#02050b" stroke="#2a5878" stroke-width="1"/>
+      <path d="M180 224 H260 M184 232 H260 M188 240 H260" stroke="#16324a" stroke-width="1.1"/>
+      <path d="M210 218 L216 244 M238 218 L241 244" stroke="#16324a" stroke-width="1"/>
+
+      <!-- side intake -->
+      <path d="M150 212 L168 216 L180 244 L120 240 C112 239 106 232 104 224 L100 200 Z" fill="#03070e" stroke="#2a5878" stroke-width="1"/>
+      <path d="M112 216 L164 222 M118 228 L172 232" stroke="#16324a" stroke-width="1.1"/>
+      <path d="M100 200 C96 214 96 228 104 240" fill="none" stroke="#49b8e2" stroke-opacity="0.5" stroke-width="1"/>
+
+      <!-- daytime light, low in the intake -->
+      <path d="M118 208 L152 214" stroke="#a9f0ff" stroke-width="2.4" stroke-linecap="round"/>
+
+      <!-- splitter -->
+      <path d="M260 246 L96 247 L64 242 L70 254 L260 256 Z" fill="#050a13"/>
+      <path d="M260 255 L76 254" stroke="#39bff0" stroke-opacity="0.75" stroke-width="1.3"/>
+
+      <!-- wheel arch edge -->
+      <path d="M38 196 C40 186 46 182 54 182 H92 C100 182 106 186 108 194" fill="none" stroke="#3a6a8a" stroke-opacity="0.45" stroke-width="1.1"/>
+    </g>
+  </defs>
+
+  <!-- floor light and lamp bloom: the only blurred parts, and small -->
+  <ellipse cx="260" cy="262" rx="222" ry="16" fill="url(#jvc-floor)"/>
+  <g filter="url(#jvc-glow)" opacity="0.55">
+    <path d="M98 177 L150 195" stroke="#4fd3ff" stroke-width="7" stroke-linecap="round"/>
+    <path d="M422 177 L370 195" stroke="#4fd3ff" stroke-width="7" stroke-linecap="round"/>
+  </g>
+
+  <g transform="translate(26 0) scale(0.9 1)">
+    <use href="#jvc-half" xlink:href="#jvc-half"/>
+    <use href="#jvc-half" xlink:href="#jvc-half" transform="matrix(-1 0 0 1 520 0)"/>
+  </g>
+
+  <!-- centre details, drawn once so they stay exact -->
+  <path d="M222 208 H298" stroke="#79e0ff" stroke-width="1.6" stroke-linecap="round" opacity="0.85"/>
+</svg>

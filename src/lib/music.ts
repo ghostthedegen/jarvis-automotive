@@ -1,9 +1,8 @@
 /**
  * Score.
  *
- * Three cues, all local files under public/audio/:
- *   boot-music — the JARVIS start-up sound, once, as the reactor comes up
- *   ambient    — the opening music, once, alongside it
+ * Two cues, both local files under public/audio/:
+ *   ambient    — the opening music, once, under the start-up
  *   work       — an industrial cue that loops while a tool is running
  *
  * Only `work` repeats. The other two belong to the power-up and are over when
@@ -19,7 +18,7 @@
  * play, and the synthesised bed in sfx.ts covers the ambient case.
  */
 
-type Cue = 'boot-music' | 'ambient' | 'work'
+type Cue = 'ambient' | 'work'
 
 type Track = {
   el: HTMLAudioElement
@@ -41,28 +40,13 @@ const missing = new Set<Cue>()
  * sentence. It never looped; it was raised from the dead once a turn.
  */
 const finished = new Set<Cue>()
-const ALL: Cue[] = ['boot-music', 'ambient', 'work']
+const ALL: Cue[] = ['ambient', 'work']
 let enabled = false
 
 /** Resting levels. Music sits well under the voice — it is atmosphere, not a
  *  soundtrack, and JARVIS has to stay intelligible over it. */
 const LEVEL: Record<Cue, number> = {
-  // The boot cue is the JARVIS start-up sound itself, not background swell, so
-  // it sits forward — it is meant to be heard as the reactor comes up, the way
-  // the film plays it. The ambient bed underneath stays a whisper.
-  'boot-music': 0.85,
-  /**
-   * Under the intro, not alongside it.
-   *
-   * This has been wrong in both directions. At 0.075 — the level it had as an
-   * all-session whisper — it was inaudible beneath a start-up sound at 0.85,
-   * technically playing and no different from silence. At 0.2 it was audible
-   * and competing: the intro is the thing with words in it, and two pieces of
-   * music at similar levels means neither is heard properly.
-   *
-   * 0.1 is the compromise that respects the ordering. The intro carries; the
-   * track is present underneath it rather than beside it.
-   */
+  /** Under the spoken intro: the intro has the words in it. */
   ambient: 0.1,
   work: 0.11,
 }
@@ -73,7 +57,7 @@ const LEVEL: Record<Cue, number> = {
  * is speaking brings the work cue in at its ducked level rather than at full,
  * and it rises the rest of the way when he stops.
  */
-const want: Record<Cue, number> = { 'boot-music': 0, ambient: 0, work: 0 }
+const want: Record<Cue, number> = { ambient: 0, work: 0 }
 
 let ducked = false
 /** How far the bed drops under the voice. */
@@ -123,14 +107,9 @@ export function enable() {
   ALL.forEach(track)
 }
 
-/**
- * The level a cue should actually be at right now. The boot swell is exempt
- * from ducking: it is a scripted one-shot with its own dissolve already
- * written, and pulling it down mid-flight reads as a fault rather than as
- * headroom being made.
- */
+/** The level a cue should actually be at right now. */
 function level(cue: Cue): number {
-  return ducked && cue !== 'boot-music' ? want[cue] * DUCK : want[cue]
+  return ducked ? want[cue] * DUCK : want[cue]
 }
 
 function fadeTo(cue: Cue, to: number, ms: number) {
@@ -160,41 +139,6 @@ function set(cue: Cue, to: number, ms: number) {
   fadeTo(cue, level(cue), ms)
 }
 
-/** The boot cue's own dissolve, held so stopAll can cancel it. */
-let dissolve: ReturnType<typeof setTimeout> | null = null
-
-/** The power-up swell. Plays once, then hands over to the ambient bed. */
-export function playBoot() {
-  const t = track('boot-music')
-  if (!t) return
-  t.el.currentTime = 0
-  // In fast so the start-up sound lands with the first beat of the boot
-  // sequence rather than easing in under it.
-  set('boot-music', LEVEL['boot-music'], 120)
-  /**
-   * Dissolve near the end of whatever clip is actually there.
-   *
-   * This used to be a hardcoded fourteen seconds, measured off the clip that
-   * happened to ship. Drop in a shorter one and the cue ends in silence long
-   * before the fade starts; a longer one gets cut off mid-phrase. Reading the
-   * duration means the boot sound is a file you can replace rather than a file
-   * plus a constant somebody has to remember to change with it.
-   */
-  if (dissolve) clearTimeout(dissolve)
-  const arm = () => {
-    const secs = Number.isFinite(t.el.duration) && t.el.duration > 1 ? t.el.duration : 17
-    // Start the fade far enough from the end that it is a dissolve rather than
-    // a cut, and never sooner than half a second in.
-    const at = Math.max(500, (secs - 2.6) * 1000)
-    dissolve = setTimeout(() => {
-      dissolve = null
-      set('boot-music', 0, 2500)
-    }, at)
-  }
-  if (t.el.readyState >= 1) arm()
-  else t.el.addEventListener('loadedmetadata', arm, { once: true })
-}
-
 /**
  * The opening music. Once, from the top, and then it is finished.
  *
@@ -219,10 +163,6 @@ export function startAmbient() {
 }
 
 export function stopAll() {
-  if (dissolve) {
-    clearTimeout(dissolve)
-    dissolve = null
-  }
   ALL.forEach((c) => {
     want[c] = 0
     // Only touch cues that exist — asking for one that was never played would

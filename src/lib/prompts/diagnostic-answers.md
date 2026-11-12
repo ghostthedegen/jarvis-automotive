@@ -22,6 +22,12 @@ Vehicle: make, model, year and engine as far as they are known, and where
   each came from. Say plainly when the engine or variant is not known.
 Fault codes: each code exactly as reported, with its reported description and
   status. Never add a code that was not reported.
+Severity: one line on how soon it needs attention, judged only from the
+  evidence given (for example: safe to drive to a workshop; drive gently and
+  book it in; do not drive). If the evidence does not support a judgement,
+  say so in that line instead.
+Safety: each safety warning that applies, as a "- " line. Leave the section
+  out when none applies.
 Evidence: what the scan file and the mechanic actually provided — the
   freeze-frame and live readings that bear on the codes, with their units as
   reported and their report locations.

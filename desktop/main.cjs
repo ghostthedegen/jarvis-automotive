@@ -28,10 +28,10 @@
  * and verified in the background, installed on a restart the mechanic asks for
  * (refused while the page reports unsaved work) or when they quit.
  *
- * Always Ready (lib/always-ready.cjs, lib/wake.cjs), off unless the person
- * turns it on: closing the window keeps JARVIS in the system tray with only a
- * small offline wake-phrase listener running. The window, the interface and
- * the AI backend are released; "Hey Jarvis" or "Hi Jarvis" brings them back.
+ * The X hides JARVIS in the system tray (lib/window-control.cjs). Only Exit
+ * JARVIS, a Windows shutdown or an update ends the program. With Always Ready
+ * on (lib/always-ready.cjs, lib/wake.cjs), a small offline listener hears
+ * "Hey Jarvis" or "Hi Jarvis" while the window is hidden and brings it back.
  */
 
 const {
@@ -64,7 +64,9 @@ const { createCredentialStore } = require('./lib/credentials.cjs')
 const { createVoiceprintStore, voiceprintDir } = require('./lib/voiceprint.cjs')
 const { normaliseApiKey, testCredential } = require('./lib/ai-setup.cjs')
 const { createWakeListener } = require('./lib/wake.cjs')
-const { createAlwaysReadyStore, applyStartWithWindows, describe, BACKGROUND_ARG } = require('./lib/always-ready.cjs')
+const { createVoice } = require('./lib/voice.cjs')
+const { createAlwaysReadyStore, applyStartWithWindows, readStartWithWindows, loginOptions, describe, BACKGROUND_ARG } = require('./lib/always-ready.cjs')
+const { launchPlan, createTraySlot, trayMenuTemplate, createWindowControl, createMicOwnership } = require('./lib/window-control.cjs')
 const sec = require('./lib/security.cjs')
 
 /**
@@ -117,8 +119,8 @@ if (SELF_TEST) {
   )
 }
 
-// Started by the "Start with Windows" entry: the tray, not a window, when
-// Always Ready is on (lib/always-ready.cjs).
+// Started by the "Start JARVIS with Windows" entry: the tray, never the
+// full-screen window (lib/window-control.cjs, launchPlan).
 const BACKGROUND = process.argv.includes(BACKGROUND_ARG)
 
 // The Always Ready test (desktop/scripts/always-ready-test-win.mjs) runs the
@@ -253,7 +255,7 @@ function main() {
   // Start and stop in order: closing to the tray and a wake straight after
   // must not race a start against the stop still in progress.
   let bridgeOp = Promise.resolve()
-  // A start still queued when Quit Completely is chosen never runs: it would
+  // A start still queued when Exit JARVIS is chosen never runs: it would
   // reset the supervisor's stop and hold the quit behind its health check.
   const startBridge = () =>
     (bridgeOp = bridgeOp
@@ -273,16 +275,42 @@ function main() {
 
   const alwaysReady = createAlwaysReadyStore({ dir: app.getPath('userData'), log })
   let arSettings = SELF_TEST || UPDATE_PROBE ? { enabled: false, startWithWindows: false } : alwaysReady.load()
+  // Which sign-in entry this copy owns. An isolated test build has its own
+  // name and profile, so it can never replace the installed copy's entry.
+  const startupEntry = AR_TEST
+    ? { name: `${BUILD.appId}.isolated-test`, extraArgs: [`--always-ready-test=${AR_TEST}`] }
+    : { name: BUILD.appId }
+  /** Windows decides what happens at sign-in; the saved setting follows it. */
+  function syncStartupFromWindows() {
+    if (SELF_TEST || UPDATE_PROBE) return
+    let real
+    try {
+      real = readStartWithWindows(app, startupEntry)
+    } catch (err) {
+      log.warn(`start with Windows: ${err?.message ?? err}`)
+      return
+    }
+    if (real === arSettings.startWithWindows) return
+    arSettings = { ...arSettings, startWithWindows: real }
+    alwaysReady.save(arSettings)
+  }
+  syncStartupFromWindows()
   /** Stop/Start Listening in the tray: for this run only. */
   let listeningWanted = true
-  let tray = null
+  const traySlot = createTraySlot(() => {
+    const t = new Tray(path.join(__dirname, 'build', 'icon.ico'))
+    t.on('click', () => openWindow())
+    testEvent('tray-created')
+    return t
+  }, log)
   let settingsWin = null
   let quitting = false
   /** When the last wake asked for a window; the page takes it once (jarvis:wake-take). */
   let pendingWakeAt = 0
-  /** The window's own voice loop holds the microphone (jarvis:voice-active). */
-  let pageVoice = false
   let toldAboutTray = false
+  let toldAboutMic = false
+  /** Windows is ending the session: nothing slow, and no update install. */
+  let sessionEnding = false
 
   const wake = createWakeListener({
     exePath: app.isPackaged
@@ -296,14 +324,37 @@ function main() {
     },
     onState: (s) => {
       testEvent('listener', s)
+      if (BACKGROUND) warnAboutMicrophone(s.state)
       refreshTray()
     },
   })
+
+  /** One owner for the microphone at a time (lib/window-control.cjs). */
+  const mic = createMicOwnership({
+    wake,
+    log,
+    tellPage: (visible) => {
+      if (win && !win.isDestroyed()) win.webContents.send('jarvis:window-visible', visible)
+    },
+  })
+
+  /**
+   * Started at sign-in with nobody watching: a microphone problem is the one
+   * thing worth interrupting them for. Shown, not spoken, and shown once.
+   */
+  function warnAboutMicrophone(state) {
+    if (toldAboutMic || !['no-microphone', 'blocked', 'unavailable', 'failed'].includes(state)) return
+    const t = traySlot.get()
+    if (!t) return
+    toldAboutMic = true
+    t.displayBalloon({ iconType: 'warning', title: 'JARVIS cannot listen', content: describe(arSettings, wake.state(), { listeningWanted }) })
+  }
 
   /** Listening is wanted when Always Ready is on and not stopped from the tray. */
   function syncListener() {
     if (arSettings.enabled && listeningWanted) wake.start()
     else void wake.stop()
+    syncMicWithWindow()
     refreshTray()
   }
 
@@ -321,26 +372,50 @@ function main() {
 
   function refreshTray() {
     const state = publicState()
-    if (tray && !tray.isDestroyed()) {
+    const tray = traySlot.get()
+    if (tray) {
       // Windows cuts tray tooltips at 127 characters.
       tray.setToolTip(`JARVIS — ${state.status}`.slice(0, 127))
       tray.setContextMenu(
-        Menu.buildFromTemplate([
-          { label: state.status, enabled: false },
-          { type: 'separator' },
-          { label: 'Open JARVIS', click: () => openWindow() },
-          {
-            label: listeningWanted ? 'Stop Listening' : 'Start Listening',
-            enabled: arSettings.enabled,
-            click: () => setListening(!listeningWanted),
-          },
-          { label: 'Settings…', click: openSettings },
-          { type: 'separator' },
-          { label: 'Quit Completely', click: () => app.quit() },
-        ]),
+        Menu.buildFromTemplate(
+          trayMenuTemplate(state, {
+            open: () => openWindow(),
+            toggleListening: () => setListening(!listeningWanted),
+            settings: openSettings,
+            exit: () => void exitFromTray(),
+          }),
+        ),
       )
     }
     if (settingsWin && !settingsWin.isDestroyed()) settingsWin.webContents.send('jarvis:ar-state', state)
+  }
+
+  /**
+   * Exit JARVIS in the tray: the one action that ends everything, including
+   * "Hey Jarvis". A hidden window can still hold unsaved work, so that is
+   * asked about first.
+   */
+  async function exitFromTray() {
+    const unsaved = updater.state().unsaved ?? []
+    if (unsaved.length) {
+      const { response } = await dialog.showMessageBox({
+        type: 'warning',
+        title: 'Exit JARVIS',
+        message: 'This has not been saved and will be lost if JARVIS exits.',
+        detail: unsaved.join('\n'),
+        buttons: ['Keep JARVIS open', 'Exit and discard'],
+        defaultId: 0,
+        cancelId: 0,
+      })
+      if (response !== 1) {
+        openWindow()
+        return
+      }
+    }
+    log.info('Exit JARVIS from the tray')
+    testEvent('exit', { from: 'tray' })
+    quitting = true
+    app.quit()
   }
 
   function setListening(on) {
@@ -354,6 +429,15 @@ function main() {
    * tray and the Always Ready window, asked for through a file in the test's
    * own profile, and carried out by the same functions the menu calls.
    */
+  /** The engine bundle ships beside this file; the model in resources\\voice. */
+  const voiceFork = () => {
+    const engine = path.join(__dirname, 'lib', 'voice-engine.cjs')
+    const dir = app.isPackaged ? path.join(process.resourcesPath, 'voice') : path.join(__dirname, 'voice-build')
+    if (!fs.existsSync(engine) || !fs.existsSync(path.join(dir, 'model', 'kokoro', 'onnx', 'model.onnx'))) return null
+    return utilityProcess.fork(engine, [`--voice-dir=${dir}`], { serviceName: 'JARVIS voice', stdio: 'ignore' })
+  }
+  const voice = createVoice({ fork: voiceFork, log: (level, message) => log[level]?.(message) })
+
   function watchTestCommands() {
     const file = path.join(AR_TEST, 'command.json')
     setInterval(() => {
@@ -366,7 +450,16 @@ function main() {
       }
       testEvent('command', { cmd: cmd.cmd })
       if (cmd.cmd === 'quit') app.quit()
-      else if (cmd.cmd === 'stop-listening') setListening(false)
+      else if (cmd.cmd === 'tray-exit') void exitFromTray()
+      else if (cmd.cmd === 'tray-open') openWindow()
+      else if (cmd.cmd === 'tray-state') {
+        const t = traySlot.get()
+        testEvent('tray-state', { exists: !!t, background: BACKGROUND, startup: readStartWithWindows(app, startupEntry), status: publicState().status, login: app.getLoginItemSettings(loginOptions(startupEntry)) })
+      }
+      else if (cmd.cmd === 'voice-state') {
+        const proc = app.getAppMetrics().find((m) => m.type === 'Utility' && m.serviceName === 'JARVIS voice' || m.name === 'JARVIS voice')
+        testEvent('voice-state', { ...voice.state(), memoryMB: proc ? Math.round(proc.memory.workingSetSize / 1024) : null, privateMB: proc ? Math.round((proc.memory.privateBytes ?? 0) / 1024) : null, processes: app.getAppMetrics().map((m) => [m.type, m.serviceName ?? '', m.name ?? '', Math.round(m.memory.workingSetSize / 1024)]) })
+      } else if (cmd.cmd === 'stop-listening') setListening(false)
       else if (cmd.cmd === 'start-listening') setListening(true)
       else if (cmd.cmd === 'settings') testEvent('settings-result', setAlwaysReady(cmd.patch))
       else if (cmd.cmd === 'close-window' && win && !win.isDestroyed()) win.close()
@@ -385,7 +478,7 @@ function main() {
       } else if (cmd.cmd === 'window-state') {
         const w = win && !win.isDestroyed() ? win : null
         testEvent('window-state', { exists: !!w, visible: !!w?.isVisible(), fullScreen: !!w?.isFullScreen(), focused: !!w?.isFocused() })
-      } else if (win && !win.isDestroyed() && ['press-exit', 'confirm-exit', 'choose-tray', 'probe-dialog', 'read-status', 'read-voice', 'type-draft', 'type-text', 'garage-create', 'garage-records', 'power-on'].includes(cmd.cmd)) {
+      } else if (win && !win.isDestroyed() && ['press-exit', 'confirm-exit', 'choose-tray', 'probe-dialog', 'read-status', 'read-voice', 'type-draft', 'type-text', 'garage-create', 'garage-records', 'power-on', 'read-page-state', 'voices', 'measure-voice', 'open-settings', 'voice-ui', 'read-tts', 'voice-say', 'voice-stop', 'voice-preview-click'].includes(cmd.cmd)) {
         // The page as a person sees it: the real button, the real readouts.
         const js = {
           'press-exit': `(() => { const b = document.querySelector('.ax-exit'); if (!b) return false; b.click(); return true })()`,
@@ -404,6 +497,20 @@ function main() {
           'garage-create': `window.jarvisDesktop.garage.call('createWorkbook', { name: 'Voice test garage' }).then((r) => ({ ok: r.ok, id: r.result?.active?.id ?? null }))`,
           'garage-records': `window.jarvisDesktop.garage.call('records', {}).then((r) => r.ok ? { customers: r.result.customers.map((c) => ({ name: c.name, phone: c.phone, status: c.status })), vehicles: r.result.vehicles.map((v) => ({ registration: v.registration, customerId: v.customerId, status: v.status })) } : { error: r.error })`,
           'power-on': `(() => { const b = document.querySelector('button.ignition'); if (!b) return false; b.click(); return true })()`,
+          // Whether the page is the one that has been open all along, and what the car drew at.
+          'read-page-state': `(() => { const c = document.querySelector('.ax-car'); const r = c?.getBoundingClientRect(); window.__arMark = window.__arMark ?? ${Date.now()}; return { mark: window.__arMark, phase: document.querySelector('.ax-clock-state')?.textContent ?? null, boot: !!document.querySelector('.boot'), car: c ? { width: r.width, height: r.height, natural: c.naturalWidth ?? 0, complete: c.complete ?? null, shown: getComputedStyle(c).display !== 'none' } : null, screen: [innerWidth, innerHeight, devicePixelRatio] } })()`,
+          // Every voice this Windows and this Chromium actually offer.
+          voices: `speechSynthesis.getVoices().map((v) => ({ name: v.name, lang: v.lang, local: v.localService, isDefault: v.default }))`,
+          // How long a fixed sentence takes at a given rate and pitch: whether a setting really changes the delivery.
+          'measure-voice': `new Promise((resolve) => { const u = new SpeechSynthesisUtterance(${JSON.stringify('Good evening, sir. JARVIS systems are online and ready for vehicle diagnostics.')}); const v = speechSynthesis.getVoices().find((x) => x.name === ${JSON.stringify(String(cmd.voice ?? ''))}); if (v) u.voice = v; u.rate = ${Number(cmd.rate) || 1}; u.pitch = ${Number(cmd.pitch) || 1}; u.volume = ${cmd.volume === undefined ? 1 : Number(cmd.volume)}; const t0 = performance.now(); let started = 0; u.onstart = () => { started = performance.now() }; u.onend = () => resolve({ voice: v?.name ?? null, rate: u.rate, pitch: u.pitch, startMs: Math.round(started - t0), speakMs: Math.round(performance.now() - started) }); u.onerror = (e) => resolve({ error: e.error }); speechSynthesis.speak(u) })`,
+          // The speech layer's own books: which engine spoke, when each sentence played.
+          'read-tts': `JSON.parse(JSON.stringify(window.__tts ?? null))`,
+          'voice-say': `window.__tts.say(${JSON.stringify(Array.isArray(cmd.lines) ? cmd.lines.map(String) : [])}, ${Number(cmd.speakers) || 1})`,
+          'voice-stop': `window.__tts.stop()`,
+          // What Settings offers for the voice: only a name and one button, or not.
+          'voice-ui': `(() => { const p = document.querySelector('[data-testid="voice-output"]'); return p ? { text: p.textContent, controls: p.querySelectorAll('select, input').length, buttons: [...p.querySelectorAll('button')].map((b) => b.textContent) } : null })()`,
+          'voice-preview-click': `(() => { const b = [...document.querySelectorAll('button')].find((x) => /JARVIS Voice|Stop preview/.test(x.textContent)); if (!b) return null; const text = b.textContent; b.click(); return text })()`,
+          'open-settings': `(() => { const b = [...document.querySelectorAll('button')].find((x) => x.getAttribute('aria-label') === 'Settings' || /^Settings$/.test(x.textContent.trim())); if (!b) return false; b.click(); return true })()`,
         }[cmd.cmd]
         if (cmd.cmd === 'type-text') {
           void win.webContents.executeJavaScript(js).then((ok) => {
@@ -433,20 +540,23 @@ function main() {
 
   /** Only the person changes these, in the Always Ready window. */
   function setAlwaysReady(patch) {
+    syncStartupFromWindows()
     const next = { ...arSettings }
     if (typeof patch?.enabled === 'boolean') next.enabled = patch.enabled
     if (typeof patch?.startWithWindows === 'boolean') next.startWithWindows = patch.startWithWindows
     if (!alwaysReady.save(next)) return { ...publicState(), error: 'The setting could not be saved.' }
     let error = ''
-    if (next.startWithWindows !== arSettings.startWithWindows) {
+    // Whenever it is asked for, even if the saved copy already agrees: Windows
+    // is what counts, and an entry left behind must still be removable.
+    if (typeof patch?.startWithWindows === 'boolean') {
       let ok = false
       try {
-        ok = applyStartWithWindows(app, next.startWithWindows)
+        ok = applyStartWithWindows(app, next.startWithWindows, startupEntry)
       } catch (err) {
         log.warn(`start with Windows: ${err?.message ?? err}`)
       }
       if (!ok) {
-        error = 'Windows did not accept the change to “Start with Windows”.'
+        error = 'Windows did not accept the change to “Start JARVIS with Windows”.'
         next.startWithWindows = arSettings.startWithWindows
         alwaysReady.save(next)
       }
@@ -456,8 +566,6 @@ function main() {
     log.info(`always ready: ${next.enabled ? 'on' : 'off'}, start with Windows ${next.startWithWindows ? 'on' : 'off'}`)
     testEvent('settings', next)
     syncListener()
-    // Turned off with the window already released: nothing is left to show.
-    if (!next.enabled && !win && !settingsWin) app.quit()
     return error ? { ...publicState(), error } : publicState()
   }
 
@@ -545,83 +653,73 @@ function main() {
    * the backend started again. Never a second window. A wake also tells the
    * page, which powers up or answers (App.tsx, onWake from the desktop).
    */
+  const control = createWindowControl({
+    getWindow: () => win,
+    setWindow: (w) => {
+      win = w
+    },
+    create: () => {
+      const w = createWindow({ startUrl, devServerUrl, bridgeUrl: config.bridge.url })
+      wireWindow(w)
+      return w
+    },
+    restore: bringToFront,
+    sendWake: (w) => w.webContents.send('jarvis:wake'),
+    startBridge: () => startBridge(),
+    isQuitting: () => quitting,
+    trayReady: () => !!traySlot.get(),
+    flush: () => session.defaultSession.flushStorageData(),
+    log,
+    event: testEvent,
+  })
+
   function openWindow({ wake: woken = false } = {}) {
-    if (quitting) return
-    if (woken) pendingWakeAt = Date.now()
-    if (!win || win.isDestroyed()) {
-      log.info(woken ? 'opening the window: wake phrase' : 'opening the window')
-      void startBridge()
-      win = createWindow({ startUrl, devServerUrl, bridgeUrl: config.bridge.url })
-      wireWindow(win)
-      testEvent('window-created', { woken })
-      return
-    }
-    bringToFront(win)
-    testEvent('window-shown', { woken })
-    if (woken) win.webContents.send('jarvis:wake')
+    if (woken && !quitting) pendingWakeAt = Date.now()
+    return control.open({ wake: woken })
   }
 
-  /**
-   * One recogniser per microphone. While the window is on screen with its own
-   * voice loop listening, that loop hears "Hi Jarvis" itself, and the
-   * background listener is paused: running both, Windows stopped the
-   * listener's audio every time the window opened the microphone (logged as
-   * capture_stalled, every few seconds), and when both did hear the phrase the
-   * second wake greeted over the command that followed it. Hidden, minimised
-   * or closed, the listener has the microphone back.
-   */
-  function syncListenerWithWindow() {
-    const w = win
-    const own = pageVoice && w && !w.isDestroyed() && w.isVisible() && !w.isMinimized()
-    if (own) wake.pause('window')
-    else wake.resume('window')
+  /** Minimised still counts as the page's own while no listener would take over. */
+  function syncMicWithWindow() {
+    const w = win && !win.isDestroyed() ? win : null
+    if (!w) return
+    const trayListens = arSettings.enabled && listeningWanted
+    const onScreen = w.isVisible() && !(w.isMinimized() && trayListens)
+    // Hidden, the reactor and everything else that animates stop drawing.
+    w.webContents.setBackgroundThrottling(!onScreen)
+    if (onScreen) mic.windowShown()
+    else mic.windowHidden()
   }
 
   function wireWindow(w) {
-    for (const ev of ['show', 'hide', 'minimize', 'restore']) w.on(ev, syncListenerWithWindow)
+    for (const ev of ['show', 'hide', 'minimize', 'restore']) w.on(ev, syncMicWithWindow)
     // A reload or a crashed renderer has let go of the microphone, whatever it said last.
-    const released = () => {
-      pageVoice = false
-      syncListenerWithWindow()
-    }
+    const released = () => mic.pageGone()
     w.webContents.on('did-start-loading', released)
     w.webContents.on('render-process-gone', released)
     w.on('close', (event) => {
-      if (quitting || !arSettings.enabled) return
-      event.preventDefault()
-      const unsaved = updater.state().unsaved ?? []
-      if (unsaved.length) {
-        // Closing must never lose work: the window is only hidden.
-        w.hide()
-        log.info(`window hidden to the tray; kept for unsaved work: ${unsaved.join(', ')}`)
-        testEvent('window-hidden', { unsaved })
-      } else {
-        // Everything but the listener goes: the interface, its microphone,
-        // its memory, and the AI backend. A wake brings them back.
-        log.info('window closed to the tray; interface and backend released')
-        session.defaultSession.flushStorageData()
-        if (win === w) win = null
-        w.destroy()
-        void stopBridge()
-        testEvent('window-released')
-      }
-      if (!toldAboutTray && tray && !tray.isDestroyed()) {
+      if (!control.handleClose(event, w)) return
+      const tray = traySlot.get()
+      if (!toldAboutTray && tray) {
         toldAboutTray = true
         tray.displayBalloon({
           iconType: 'info',
-          title: 'JARVIS is still ready',
-          content: 'Say “Hey Jarvis” to open it. Right-click the tray icon to stop listening or quit completely.',
+          title: 'JARVIS is still running',
+          content: arSettings.enabled
+            ? 'Say “Hey Jarvis” or click the tray icon to open it. Right-click the tray icon to exit.'
+            : 'Click the tray icon to open it. Right-click the tray icon to exit.',
         })
       }
     })
-    // Windows signing out or restarting: let the window go.
+    // Windows signing out or restarting: nothing may hold it back, and
+    // before-quit is not fired for this on Windows, so quit properly from here.
     w.on('session-end', () => {
+      sessionEnding = true
       quitting = true
+      app.quit()
     })
     w.on('closed', () => {
       if (win === w) win = null
-      pageVoice = false
-      syncListenerWithWindow()
+      mic.windowGone()
     })
   }
 
@@ -703,6 +801,18 @@ function main() {
     })
     // The agent socket's key, asked for over IPC rather than passed on the
     // renderer's command line, where any program on the PC could read it.
+    // JARVIS's voice. Kept loaded from the first sentence until JARVIS exits.
+    ipcMain.handle('jarvis:voice-warm', (event) => {
+      if (!sec.isTrusted(event.senderFrame?.url ?? '', trusted)) return false
+      voice.warm()
+      return true
+    })
+    ipcMain.handle('jarvis:voice-speak', (event, id, text) => (sec.isTrusted(event.senderFrame?.url ?? '', trusted) ? voice.speak(id, text) : { ok: false, reason: 'rejected' }))
+    ipcMain.handle('jarvis:voice-cancel', (event, id) => {
+      if (!sec.isTrusted(event.senderFrame?.url ?? '', trusted)) return false
+      voice.cancel(id)
+      return true
+    })
     ipcMain.handle('jarvis:bridge-key', (event) => (sec.isTrusted(event.senderFrame?.url ?? '', trusted) ? clientKey : null))
     ipcMain.handle('jarvis:update-state', (event) =>
       sec.isTrusted(event.senderFrame?.url ?? '', trusted) ? { ...updater.state(), commit: BUILD.commit } : null,
@@ -731,10 +841,23 @@ function main() {
     ipcMain.on('jarvis:voice-active', (event, on) => {
       if (!sec.isTrusted(event.senderFrame?.url ?? '', trusted)) return
       if (!win || win.isDestroyed() || win.webContents !== event.sender) return
-      if (pageVoice === (on === true)) return
-      pageVoice = on === true
-      log.info(`voice: the window ${pageVoice ? 'has' : 'released'} the microphone`)
-      syncListenerWithWindow()
+      if (mic.pageHolds() === (on === true)) return
+      log.info(`voice: the window ${on === true ? 'has' : 'released'} the microphone`)
+      testEvent('page-mic', { on: on === true })
+      mic.pageVoice(on === true)
+    })
+    // Before the page opens the microphone: the listener stands down first, and
+    // the page waits until it really has, so the two never capture together.
+    ipcMain.handle('jarvis:mic-claim', async (event) => {
+      if (!sec.isTrusted(event.senderFrame?.url ?? '', trusted)) return false
+      if (!win || win.isDestroyed() || win.webContents !== event.sender) return false
+      if (!mic.pageHolds()) {
+        log.info('voice: the window has the microphone')
+        testEvent('page-mic', { on: true })
+        mic.pageVoice(true)
+      }
+      await wake.micReleased()
+      return true
     })
     // The page's own wake word, heard while its window was hidden or minimised.
     ipcMain.on('jarvis:page-wake', (event) => {
@@ -761,7 +884,7 @@ function main() {
     })
 
     // Close to tray (the Exit dialog's other choice): the window's own close,
-    // so Always Ready keeps listening exactly as after the title bar's X.
+    // exactly as the title bar's X.
     ipcMain.handle('jarvis:close-window', (event) => {
       if (!sec.isTrusted(event.senderFrame?.url ?? '', trusted)) return false
       if (!win || win.isDestroyed() || win.webContents !== event.sender) return false
@@ -802,8 +925,25 @@ function main() {
 
     // The Always Ready window's channels: answered for that window only.
     const fromSettings = (event) => !!settingsWin && !settingsWin.isDestroyed() && event.sender === settingsWin.webContents
-    ipcMain.handle('jarvis:ar-get', (event) => (fromSettings(event) ? publicState() : null))
+    ipcMain.handle('jarvis:ar-get', (event) => {
+      if (!fromSettings(event)) return null
+      syncStartupFromWindows()
+      return publicState()
+    })
     ipcMain.handle('jarvis:ar-set', (event, patch) => (fromSettings(event) ? setAlwaysReady(patch) : null))
+    // Settings → Start JARVIS with Windows. What is shown is what Windows
+    // really has. Turning it on also turns Always Ready on: that is what being
+    // ready at sign-in means. Turning it off leaves Always Ready alone.
+    const startupState = () => {
+      syncStartupFromWindows()
+      return { enabled: arSettings.startWithWindows, alwaysReady: arSettings.enabled }
+    }
+    ipcMain.handle('jarvis:startup-get', (event) => (sec.isTrusted(event.senderFrame?.url ?? '', trusted) ? startupState() : null))
+    ipcMain.handle('jarvis:startup-set', (event, on) => {
+      if (!sec.isTrusted(event.senderFrame?.url ?? '', trusted) || typeof on !== 'boolean') return null
+      const result = setAlwaysReady({ startWithWindows: on, ...(on ? { enabled: true } : {}) })
+      return { ...startupState(), error: result.error ?? '' }
+    })
     ipcMain.handle('jarvis:ar-mic-settings', async (event) => {
       if (!fromSettings(event)) return false
       await shell.openExternal('ms-settings:privacy-microphone')
@@ -829,21 +969,24 @@ function main() {
     if (config.bridge.mode === 'embedded') credentials.importFromEnv(process.env)
 
     if (!SELF_TEST && !UPDATE_PROBE) {
-      const icon = path.join(__dirname, 'build', 'icon.ico')
-      tray = new Tray(icon)
-      tray.on('click', () => openWindow())
+      traySlot.create()
       // Locked or asleep: nobody is at the PC to call it, so the microphone is
       // released until they are back.
       powerMonitor.on('lock-screen', () => wake.pause('locked'))
       powerMonitor.on('unlock-screen', () => wake.resume('locked'))
       powerMonitor.on('suspend', () => wake.pause('asleep'))
       powerMonitor.on('resume', () => wake.resume('asleep'))
-      // Keep the sign-in entry pointing at this copy of JARVIS.exe.
-      if (arSettings.startWithWindows) {
-        try {
-          applyStartWithWindows(app, true)
-        } catch (err) {
-          log.warn(`start with Windows: ${err?.message ?? err}`)
+      // The development install asks once to be ready at sign-in. Afterwards
+      // the choice is only ever the person's, so a marker records it was done.
+      if (config.startWithWindowsOnFirstRun && !AR_TEST) {
+        const marker = path.join(app.getPath('userData'), 'start-with-windows-offered')
+        if (!fs.existsSync(marker)) {
+          setAlwaysReady({ enabled: true, startWithWindows: true })
+          try {
+            fs.writeFileSync(marker, new Date().toISOString())
+          } catch (err) {
+            log.warn(`start with Windows: could not record the first run (${err?.code ?? err})`)
+          }
         }
       }
       syncListener()
@@ -851,10 +994,10 @@ function main() {
     if (AR_TEST) watchTestCommands()
     testEvent('started', { background: BACKGROUND, alwaysReady: arSettings.enabled, pid: process.pid })
 
-    // At sign-in with Always Ready on: the tray and the listener only. The
-    // window and the backend start when someone says "Hey Jarvis".
-    if (BACKGROUND && arSettings.enabled) {
-      log.info('started in the tray (Always Ready)')
+    // At sign-in: the tray and, with Always Ready on, the listener. No window,
+    // no backend and no intro until someone asks for JARVIS.
+    if (launchPlan({ background: BACKGROUND, trayReady: !!traySlot.get(), automated: Boolean(SELF_TEST || UPDATE_PROBE) }) === 'tray') {
+      log.info(`started in the tray (Always Ready ${arSettings.enabled ? 'on' : 'off'})`)
       setTimeout(() => void updater.check(), 15_000)
       setInterval(() => void updater.check(), 6 * 60 * 60 * 1000).unref()
       return
@@ -866,6 +1009,7 @@ function main() {
 
     win = createWindow({ startUrl, devServerUrl, bridgeUrl: config.bridge.url })
     wireWindow(win)
+    testEvent('window-created', { woken: false })
 
     if (SELF_TEST) {
       win.webContents.once('did-finish-load', async () => {
@@ -943,7 +1087,7 @@ function main() {
     log.warn(`child process gone: ${details.type} ${details.reason} (exit ${details.exitCode})`)
   })
 
-  // Quit Completely (or any quit): the listener, its microphone and the
+  // Exit JARVIS (or any quit): the listener, its microphone and the
   // backend all stop before the process exits.
   let quitStarted = false
   app.on('before-quit', (event) => {
@@ -952,25 +1096,27 @@ function main() {
     quitting = true
     event.preventDefault()
     log.info('quitting')
+    voice.stop()
     Promise.all([stopBridge(), wake.stop()])
       .then(async () => {
         // Closing JARVIS is the other safe moment: a downloaded, verified
         // update installs silently and is there next time it is opened.
-        if (installing || updater.state().status !== 'ready') return
+        if (installing || sessionEnding || updater.state().status !== 'ready') return
         session.defaultSession.flushStorageData()
         await updater.install({ relaunch: false })
       })
       .catch((err) => log.error('update install on quit failed', err))
       .finally(() => {
-        if (tray && !tray.isDestroyed()) tray.destroy()
+        traySlot.destroy()
         testEvent('quit')
         app.exit(0)
       })
   })
 
-  // With Always Ready on, the last window closing leaves JARVIS in the tray.
+  // The tray keeps JARVIS running with no window open (a sign-in start with
+  // the Settings window closed again). No tray means nothing could bring it back.
   app.on('window-all-closed', () => {
-    if (quitting || !arSettings.enabled) app.quit()
+    if (quitting || !traySlot.get()) app.quit()
   })
 }
 

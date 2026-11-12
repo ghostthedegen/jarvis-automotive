@@ -51,6 +51,9 @@ desktop/lib/garage-host.cjs
 
 # Bundled at package time by desktop/scripts/bundle-backend.mjs.
 desktop/lib/backend/
+desktop/lib/voice-engine.cjs
+desktop/voices/
+desktop/voice-build/
 
 # Copied out of node_modules by scripts/vendor.mjs — receipt OCR runtime and language data.
 public/tesseract/
