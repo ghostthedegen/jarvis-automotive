@@ -19,6 +19,8 @@ import { makeScreenTracker, screenNote } from './lib/assistant/screen'
 import { deckShown } from './lib/assistant/layout'
 import { matchDisplayCommand, type DisplayCommand } from './lib/assistant/displayCommands'
 import { findLast, matchesTarget, search } from './lib/assistant/library'
+import { placeLine, showLine } from './lib/assistant/screenSpeech'
+import { createAcks, SLOW_ACK_MS } from './lib/assistant/acks'
 import { createWalker, type Walker } from './lib/assistant/walkthrough'
 import { setControls } from './lib/assistant/controls'
 import { Lightbox } from './ui/Visuals'
@@ -32,7 +34,8 @@ import * as hands from './lib/hands'
 import { listenForClap } from './lib/clap'
 import * as camera from './lib/camera'
 import * as voiceEngine from './lib/voiceEngine'
-import { forTool, attention } from './lib/fillers'
+import { forTool, working } from './lib/fillers'
+import { addresser, attentionReply, primeOwnerPhrases, startupGreeting, withoutOwnerName } from './lib/personal'
 import {
   ask,
   warm,
@@ -310,7 +313,7 @@ export default function App() {
   const answerLocally = (link: WebLink, turnId: string, spk: ReturnType<typeof createSpeaker>) => {
     const s = store.getState()
     const opened = openInNewTab(link.url)
-    const line = spokenOpen(link, opened)
+    const line = addresser.opening(spokenOpen(link, opened))
     s.ensureTurn(turnId)
     s.addWebNote(turnId, { kind: 'link', label: link.label, url: link.url, opened })
     s.setPhase('speaking')
@@ -334,8 +337,10 @@ export default function App() {
       line = await runCommand(cmd, inputSource.current, pickReceiptFile, { readBack: true })
     } catch (err) {
       console.error('[garage] command failed:', (err as Error)?.name ?? 'error')
-      line = 'Garage records could not do that, sir.'
+      line = 'Garage Records couldn’t do that. The reason is on screen.'
     }
+    // What is shown and what is said are the same line, addressed the same way.
+    line = addresser.opening(line)
     s.ensureTurn(turnId)
     s.setPhase('speaking')
     s.appendToLastTurn(line)
@@ -352,11 +357,14 @@ export default function App() {
   const readBack = (turnId: string, spk: ReturnType<typeof createSpeaker>) => {
     const s = store.getState()
     const prev = [...s.turns].reverse().find((t) => t.role === 'jarvis' && t.text && t.id !== turnId)
-    const line = !prev
-      ? 'There is no answer to read yet, sir.'
-      : !s.voiceResponse
-        ? 'Voice Response is off, sir. The full answer is on screen above.'
-        : 'Very good, sir.'
+    // Addressed before it is shown, so the screen and the voice say the same.
+    const line = addresser.opening(
+      !prev
+        ? 'There’s no answer to read yet.'
+        : !s.voiceResponse
+          ? 'Voice Response is off. The full answer is on screen.'
+          : 'Here it is in full.',
+    )
     s.ensureTurn(turnId)
     s.setPhase('speaking')
     s.appendToLastTurn(line)
@@ -373,9 +381,9 @@ export default function App() {
 
   /** Start a walk-through of a result. Returns what to say when there is nothing to walk. */
   const startWalk = (r: Result | null): string => {
-    if (!r) return 'There is nothing on screen to walk through, sir.'
+    if (!r) return 'There’s nothing on screen to walk through.'
     useAssistant.getState().present(r.id)
-    if (!walker.current.start(r)) return 'There is nothing in it to walk through, sir.'
+    if (!walker.current.start(r)) return 'There’s nothing in it to walk through.'
     return ''
   }
 
@@ -411,6 +419,11 @@ export default function App() {
     let line = ''
     let shown: Result | null = null
     let listenAfter = true
+    // What was true before the change, so what he says is about what changed.
+    const fromArea = useNav.getState().area
+    const before = { area: fromArea, view: fromArea === 'automotive' ? currentView() : null }
+    const hidden = inTray.current
+    const was = (r: Result) => ({ hidden, onStage: !hidden && deckShown(fromArea) && r.id === current?.id })
     // What was said goes in the conversation before anything it starts.
     s.pushTurn({ id: newId(), role: 'user', text: said })
 
@@ -421,18 +434,23 @@ export default function App() {
     }
 
     switch (cmd.kind) {
-      case 'navigate':
+      case 'navigate': {
         useNav.getState().go(cmd.area, cmd.view)
+        // Said from where the app now is, not from what was asked for.
+        const area = useNav.getState().area
+        line = placeLine(before, { area, view: area === 'automotive' ? currentView() : null })
         break
+      }
       case 'show': {
         // Out of the tray or a minimised window first.
         desktop()?.alwaysReady?.pageWake?.()
         toStage()
         const r = current ?? a.results[0] ?? null
         if (r) {
+          line = showLine(r, was(r))
           a.present(r.id)
           shown = r
-        } else line = 'There is nothing to show yet, sir.'
+        } else line = 'There’s nothing to show yet.'
         break
       }
       case 'open': {
@@ -443,18 +461,19 @@ export default function App() {
             ? findLast(a.results, cmd.target)
             : search(a.results.filter((x) => matchesTarget(x, cmd.target)), cmd.query)[0] ?? null
         if (r) {
+          line = showLine(r, was(r))
           a.present(r.id)
           shown = r
         } else {
           const what = cmd.target === 'result' ? 'result' : cmd.target
-          line = cmd.which === 'last' ? `I have no ${what} to open, sir.` : `I have no ${what} matching that, sir.`
+          line = cmd.which === 'last' ? `I don’t have a ${what} to open yet.` : `I can’t find a ${what} matching that.`
         }
         break
       }
       case 'maximise': {
         toStage()
         if (!current) {
-          line = 'There is nothing on screen to enlarge, sir.'
+          line = 'There’s nothing on screen to enlarge.'
           break
         }
         const pick =
@@ -463,7 +482,7 @@ export default function App() {
           (cmd.target === 'report' && current.blocks.find((b) => b.kind === 'report' || b.kind === 'diagnosis')) ||
           current.blocks.find((b) => b.kind !== 'answer' && b.kind !== 'sources') ||
           current.blocks[0]
-        if (cmd.target === 'chart' && pick?.kind !== 'chart') line = 'There is no chart in this result, sir.'
+        if (cmd.target === 'chart' && pick?.kind !== 'chart') line = 'This result doesn’t have a chart.'
         else if (pick) a.maximise(pick.id)
         break
       }
@@ -471,7 +490,7 @@ export default function App() {
         a.maximise(null)
         break
       case 'back':
-        if (!a.back()) line = 'There is nothing to go back to, sir.'
+        if (!a.back()) line = 'There’s nothing to go back to.'
         break
       case 'walkthrough':
         toStage()
@@ -496,7 +515,7 @@ export default function App() {
         break
       case 'sources': {
         const has = current?.blocks.some((b) => b.kind === 'sources')
-        if (cmd.show && !has) line = 'This result lists no sources, sir.'
+        if (cmd.show && !has) line = 'This result doesn’t list any sources.'
         else a.setSources(cmd.show)
         break
       }
@@ -523,6 +542,7 @@ export default function App() {
     }
 
     if (line) {
+      line = addresser.opening(line)
       const id = newId()
       s.ensureTurn(id)
       s.appendToLastTurn(line)
@@ -545,6 +565,8 @@ export default function App() {
 
   const respond = async (said: string): Promise<void> => {
     const mine = ++turn.current
+    // A reply is owed: the addresser counts it, and notices a return after a long break.
+    addresser.beginTurn()
     const stale = () => mine !== turn.current
     const myAudio = audioEpoch.current
     /** Voice settings unchanged since this turn began: it may still speak. */
@@ -599,6 +621,10 @@ export default function App() {
         mark(trace, 'firstAudio')
         if (kind === 'answer') mark(trace, 'answerAudio')
       },
+      // Where the owner's name goes, if this reply should carry it.
+      opening: addresser.opening,
+      // "Read it all out" means all of it, lists included.
+      fullLists: request === 'read-full',
     })
     speaker.current = spk
     sfx.duck(true)
@@ -607,7 +633,18 @@ export default function App() {
     const turnId = newId()
     answerId.current = turnId
     let started = false
-    let filled = false
+    /**
+     * What he says while the work is under way: one acknowledgement when real
+     * work is known to be running, at most one honest update, nothing once
+     * the answer begins (lib/assistant/acks).
+     */
+    const acks = createAcks((line, kind) => {
+      if (stale() || !voiceLive()) return
+      const said = kind === 'ack' ? addresser.line(line, 'ack') : line
+      spk.say(said)
+      if (kind === 'ack') useAssistant.getState().emit({ type: 'acknowledged', requestId, line: said, at: Date.now() })
+    })
+    const slowAck = setTimeout(() => acks.slow(working()), SLOW_ACK_MS)
     /** ask() has returned and the turn has been wound up here. */
     let handedBack = false
     /** Speech that arrived after that — see onSettled below. */
@@ -797,6 +834,8 @@ export default function App() {
             if (stale()) return
             if (!started) {
               started = true
+              acks.answering()
+              clearTimeout(slowAck)
               mark(trace, 'firstText')
               // The next frame is the first one that can show it.
               requestAnimationFrame(() => mark(trace, 'firstShown'))
@@ -836,19 +875,14 @@ export default function App() {
             // Say something the moment work starts — a tool can take ten seconds
             // and silence that long reads as a crash. Once per turn only; a
             // chain of five tools shouldn't produce five apologies.
-            if (!filled && !started) {
-              filled = true
-              if (voiceLive()) {
-                const line = forTool(name)
-                spk.say(line)
-                useAssistant.getState().emit({ type: 'acknowledged', requestId, line, at: Date.now() })
-              }
-            }
+            acks.tool(forTool(name), progressLabel(name))
           },
         }
         ;({ text, presenting = false } = await ask(prompt, history.current, handlers, mode))
       }
       mark(trace, 'textDone')
+      acks.answering()
+      clearTimeout(slowAck)
       handedBack = true
 
       if (stale()) return
@@ -889,7 +923,8 @@ export default function App() {
       // it was handled here precisely so its customer details stay here.
       if (!usingBridge && !garageCmd) {
         history.current.push({ role: 'user', content: said })
-        history.current.push({ role: 'assistant', content: text || '…' })
+        // A local reply may carry the owner's name; the AI is never sent it.
+        history.current.push({ role: 'assistant', content: withoutOwnerName(text) || '…' })
         if (history.current.length > 16) {
           history.current = history.current.slice(-16)
         }
@@ -929,6 +964,7 @@ export default function App() {
         a.emit({ type: 'action_failed', requestId, reason: message, at: Date.now() })
       }
     } finally {
+      clearTimeout(slowAck)
       if (!stale()) {
         speaker.current = null
         sfx.duck(false)
@@ -1017,7 +1053,7 @@ export default function App() {
     // "Hi Jarvis" — so the question is heard from the moment it ends.
     const greeting = createSpeaker()
     speaker.current = greeting
-    greeting.say(attention())
+    greeting.say(attentionReply())
     void greeting.end()
 
     listen(AWAIT_SPEECH_MS)
@@ -1337,7 +1373,11 @@ export default function App() {
     // The intro, in his own voice and ready recorded so the loading screen
     // never waits for it. Not when "Hey Jarvis" from the tray started this:
     // the user is talking now (see wokeFromTray).
-    if (!wokeFromTray.current) playIntro()
+    if (!wokeFromTray.current) playIntro(startupGreeting())
+    // The replies to his name that carry the owner's name, generated while
+    // nothing else is speaking (primePhrases waits), so a later "Jarvis" is
+    // answered at once and the greeting is never held up.
+    primeOwnerPhrases()
     music.startAmbient()
 
     // The loading screen appears with this phase; its minimum time on screen
@@ -1876,7 +1916,7 @@ export default function App() {
         silence()
         const t = createSpeaker()
         speaker.current = t
-        t.say('Audio test. If you can hear this, speech output is working, sir.')
+        t.say('Audio test. If you can hear this, speech output is working.')
         void t.end().then(() => {
           const d = (window as unknown as Record<string, Record<string, unknown>>).__tts
           console.info('[jarvis] audio test →', d)

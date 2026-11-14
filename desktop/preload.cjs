@@ -36,7 +36,7 @@ contextBridge.exposeInMainWorld(
     /** JARVIS's voice (desktop/lib/voice.cjs), generated on this PC. */
     voice: Object.freeze({
       warm: () => ipcRenderer.invoke('jarvis:voice-warm'),
-      speak: (id, text) => ipcRenderer.invoke('jarvis:voice-speak', Number(id), String(text)),
+      speak: (id, text, speed) => ipcRenderer.invoke('jarvis:voice-speak', Number(id), String(text), speed === undefined ? undefined : Number(speed)),
       cancel: (id) => ipcRenderer.invoke('jarvis:voice-cancel', id === undefined ? undefined : Number(id)),
     }),
     /** Garage records, kept on this PC (desktop/lib/garage.cjs). */

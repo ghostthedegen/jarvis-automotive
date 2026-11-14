@@ -53,8 +53,8 @@ export type VoiceJob = {
   ms: () => number
 }
 
-/** Generate one piece of speech. Always settles, and cancelling is safe at any point. */
-export function speak(text: string): VoiceJob {
+/** Generate one piece of speech, at Voice 3B's pace for it. Always settles, and cancelling is safe at any point. */
+export function speak(text: string, speed?: number): VoiceJob {
   const id = nextId++
   let cancelled = false
   let took = 0
@@ -62,7 +62,7 @@ export function speak(text: string): VoiceJob {
     const api = engine()
     if (!api || failed) return null
     try {
-      const r = await api.speak(id, text)
+      const r = await api.speak(id, text, speed)
       if (r.ok) {
         took = r.ms
         return cancelled ? null : URL.createObjectURL(encodeWav(r.samples))
@@ -82,5 +82,23 @@ export function speak(text: string): VoiceJob {
       void engine()?.cancel(id).catch(() => undefined)
     },
     ms: () => took,
+  }
+}
+
+/**
+ * Generate one piece of speech and keep it as audio, for a short fixed line
+ * that must later start at once. Null without the engine or on any failure.
+ */
+export async function render(text: string, speed?: number): Promise<Blob | null> {
+  const api = engine()
+  if (!api || failed) return null
+  try {
+    const r = await api.speak(nextId++, text, speed)
+    if (r.ok) return encodeWav(r.samples)
+    if (r.reason === 'failed') failed = true
+    return null
+  } catch {
+    failed = true
+    return null
   }
 }

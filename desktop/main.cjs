@@ -807,7 +807,7 @@ function main() {
       voice.warm()
       return true
     })
-    ipcMain.handle('jarvis:voice-speak', (event, id, text) => (sec.isTrusted(event.senderFrame?.url ?? '', trusted) ? voice.speak(id, text) : { ok: false, reason: 'rejected' }))
+    ipcMain.handle('jarvis:voice-speak', (event, id, text, speed) => (sec.isTrusted(event.senderFrame?.url ?? '', trusted) ? voice.speak(id, text, speed) : { ok: false, reason: 'rejected' }))
     ipcMain.handle('jarvis:voice-cancel', (event, id) => {
       if (!sec.isTrusted(event.senderFrame?.url ?? '', trusted)) return false
       voice.cancel(id)

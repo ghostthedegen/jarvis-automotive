@@ -6,16 +6,21 @@ import assert from 'node:assert/strict'
  * voice, spoken in order, and nothing leaving the PC.
  */
 
-const engine = { available: false, failed: false, result: null as string | null, spoken: [] as string[], cancelled: 0, resolvers: [] as Array<(u: string | null) => void>, manual: false }
+const engine = { available: false, failed: false, result: null as string | null, spoken: [] as string[], speeds: [] as Array<number | undefined>, rendered: [] as string[], cancelled: 0, resolvers: [] as Array<(u: string | null) => void>, manual: false }
 mock.module('./voiceEngine.ts', {
   namedExports: {
     isAvailable: () => engine.available && !engine.failed,
     hasFailed: () => engine.failed,
     warm() {},
-    speak(text: string) {
+    speak(text: string, speed?: number) {
       engine.spoken.push(text)
+      engine.speeds.push(speed)
       const audio = engine.manual ? new Promise<string | null>((r) => engine.resolvers.push(r)) : Promise.resolve(engine.result)
       return { audio, cancel: () => void engine.cancelled++, ms: () => 5 }
+    },
+    async render(text: string) {
+      engine.rendered.push(text)
+      return engine.result ? new Blob([text], { type: 'audio/wav' }) : null
     },
   },
 })
@@ -86,6 +91,7 @@ g.fetch = async (url: string) => {
 }
 
 const tts = await import('./tts.ts')
+const { PAUSE, PAUSE_JITTER_MS, speedFor } = await import('./delivery.ts')
 
 const GEORGE = 'Microsoft George - English (United Kingdom)'
 const DAVID = 'Microsoft David - English (United States)'
@@ -142,6 +148,7 @@ describe('one voice', () => {
     engine.failed = false
     engine.result = 'blob:one'
     engine.spoken = []
+    engine.speeds = []
     engine.cancelled = 0
     engine.resolvers = []
     engine.manual = false
@@ -285,8 +292,8 @@ describe('one voice', () => {
 
   test('the preview says the five fixed lines and stops cleanly', async () => {
     await tts.previewVoice()
-    // The first line is two sentences.
-    assert.equal(engine.spoken.length, 6)
+    // The first and last lines are two sentences each.
+    assert.equal(engine.spoken.length, 7)
     assert.match(engine.spoken[2], /P zero three zero one/)
     assert.deepEqual(fetched, [])
   })
@@ -302,8 +309,9 @@ describe('one voice', () => {
     assert.equal(tts.speakingNow().includes('JARVIS systems'), true, 'the echo guard still knows what was said')
   })
 
-  test('every reply to his name plays at once from its recording, in the same voice', async () => {
+  test('with formal address, every reply to his name plays at once from its recording', async () => {
     const { attention } = await import('./fillers.ts')
+    tts.setAddressing('sir', [])
     const seen = new Set<string>()
     for (let i = 0; i < 200; i++) seen.add(attention())
     assert.equal(seen.size, 5)
@@ -314,6 +322,7 @@ describe('one voice', () => {
       await s.end()
       assert.match(FakeAudio.all[0].url, /^\/audio\/say-[a-z-]+\.wav$/, phrase)
     }
+    tts.setAddressing('', [])
     assert.equal(engine.spoken.length, 0, 'nothing generated, so the question is not talked over')
   })
 
@@ -405,7 +414,7 @@ describe('the Windows fallback', () => {
 
   test('workshop terms reach the voice in spoken form', async () => {
     await speak('Code P0401 at 2.5mm. ')
-    assert.equal(synth.spoken[0].text, 'Code P zero four zero one at 2.5 millimetres.')
+    assert.equal(synth.spoken[0].text, 'Code P zero four zero one at two point five millimetres.')
   })
 
   test('a local voice is not paused mid-word by the keepalive', async () => {
@@ -428,4 +437,231 @@ describe('the Windows fallback', () => {
     }
   })
 
+})
+
+describe('natural speech for the owner', () => {
+  beforeEach(() => {
+    store.clear()
+    synth.voices = [voice(DAVID, 'en-US'), voice(GEORGE)]
+    synth.spoken = []
+    engine.available = true
+    engine.failed = false
+    engine.result = 'blob:one'
+    engine.spoken = []
+    engine.speeds = []
+    engine.rendered = []
+    engine.cancelled = 0
+    engine.resolvers = []
+    engine.manual = false
+    FakeAudio.all = []
+    FakeAudio.auto = true
+    tts.setAddressing('Tam', ['Tam'])
+  })
+
+  const names = (texts: string[]) => texts.join(' ').match(/\bTam\b/g)?.length ?? 0
+
+  test('"sir" and "boss" are never spoken when formal address is off', async () => {
+    tts.setAddressing('', [])
+    await speak('Saved, sir. Sir, the battery is low. Noted boss. ')
+    assert.deepEqual(engine.spoken, ['Saved.', 'The battery is low.', 'Noted.'])
+  })
+
+  test('the name is said once per reply, however often it was written', async () => {
+    const s = tts.createSpeaker()
+    s.say('On it, Tam.')
+    s.push('You’re right, Tam, I misheard. Tam, it is GK53 UJL. Done, Tam. ')
+    await s.end()
+    assert.equal(names(engine.spoken), 1, engine.spoken.join(' | '))
+    assert.equal(engine.spoken[0], 'On it, Tam.')
+  })
+
+  test('the opening hook places the name on the first sentence only', async () => {
+    let calls = 0
+    const s = tts.createSpeaker({ opening: (t) => (calls++, `${t.trim().replace(/\.$/, '')}, Tam. `) })
+    s.push('I’ve got it. Three stored faults. ')
+    await s.end()
+    assert.equal(calls, 1)
+    assert.deepEqual(engine.spoken, ['I’ve got it, Tam.', 'Three stored faults.'])
+  })
+
+  test('an acknowledgement that used the name stops the answer using it again', async () => {
+    let calls = 0
+    const s = tts.createSpeaker({ opening: (t) => (calls++, `Tam, ${t}`) })
+    s.say('On it, Tam.')
+    s.push('Three stored faults. ')
+    await s.end()
+    assert.equal(calls, 0)
+    assert.equal(names(engine.spoken), 1)
+  })
+
+  test('a short beat after an acknowledgement, a longer one before a warning', async () => {
+    // This speaker's own sounds, timed as they start, on a clock that never steps back.
+    const at: number[] = []
+    const s = tts.createSpeaker({ onSound: () => void at.push(performance.now()) })
+    s.say('On it.')
+    s.push('Three stored faults. Stop the engine, oil pressure is low. ')
+    await s.end()
+    assert.equal(at.length, 3)
+    assert.ok(at[1] - at[0] >= PAUSE.afterAck - 5, `after the ack: ${at[1] - at[0]} ms`)
+    assert.ok(at[2] - at[1] >= PAUSE.warning - PAUSE_JITTER_MS - 5, `before the warning: ${at[2] - at[1]} ms`)
+  })
+
+  test('a pause longer than the echo guard still counts as him talking', async () => {
+    FakeAudio.auto = false
+    const s = tts.createSpeaker()
+    s.push('Three stored faults. So, swap the coil pack first. ')
+    const done = s.end()
+    await flush()
+    FakeAudio.all[0].finish()
+    await flush()
+    await new Promise((r) => setTimeout(r, 450))
+    assert.equal(FakeAudio.all.length, 1, 'the key point waits its pause')
+    assert.ok(tts.audible(), 'held as audible past the 400 ms tail')
+    await new Promise((r) => setTimeout(r, PAUSE.key))
+    FakeAudio.all.at(-1)?.finish()
+    await done
+  })
+
+  test('a fixed filler plays its recording; the engine is not asked', async () => {
+    const s = tts.createSpeaker()
+    s.say('Checking.')
+    s.push('Three stored faults. ')
+    await s.end()
+    assert.deepEqual(engine.spoken, ['Three stored faults.'])
+    assert.equal(FakeAudio.all[0].url, '/audio/say-checking.wav')
+  })
+
+  test('after the engine has failed, a recording is said by the Windows voice instead', async () => {
+    engine.failed = true
+    const s = tts.createSpeaker()
+    s.recorded('/audio/intro-morning.wav', 'Good morning, sir. JARVIS systems are online.')
+    s.say('Checking.')
+    await s.end()
+    assert.equal(FakeAudio.all.length, 0, 'no recording played')
+    assert.deepEqual(synth.spoken.map((u: { text: string }) => u.text), ['Good morning, sir. JARVIS systems are online.', 'Checking.'])
+  })
+
+  test('each piece is asked for at Voice 3B\'s pace for its kind of sentence', async () => {
+    const s = tts.createSpeaker()
+    s.say('One moment.')
+    s.push('Battery voltage is twelve point six volts. Want me to put the report on screen? ')
+    await s.end()
+    assert.deepEqual(engine.speeds, [speedFor('ack', 0), speedFor('result', 1), speedFor('offer', 2)])
+  })
+
+  test('barge-in during a pause: the next line never plays and end() settles', async () => {
+    FakeAudio.auto = false
+    const s = tts.createSpeaker()
+    s.say('On it.')
+    s.push('Stop the engine now. ')
+    const done = s.end()
+    await flush()
+    FakeAudio.all[0].finish()
+    await flush()
+    assert.ok(tts.audible(), 'still guarded during the pause')
+    s.cancel()
+    await done
+    await new Promise((r) => setTimeout(r, PAUSE.warning + PAUSE_JITTER_MS + 50))
+    assert.equal(FakeAudio.all.length, 1, 'the warning was not played after the cancel')
+  })
+
+  test('cancelling between the pieces of a long sentence stops the rest', async () => {
+    FakeAudio.auto = false
+    const s = tts.createSpeaker()
+    s.push('The scan for GK53 UJL shows P0301 and P0302 stored, the coolant was at 90 °C and the battery read 12.6 V at idle, which is fine, but the misfire counter on cylinder one is climbing. ')
+    const done = s.end()
+    await flush()
+    assert.ok(engine.spoken.length >= 2, 'a long sentence goes in pieces')
+    FakeAudio.all[0].finish()
+    await flush()
+    s.cancel()
+    await done
+    const played = FakeAudio.all.length
+    await flush()
+    assert.equal(FakeAudio.all.length, played)
+    assert.ok(played <= 2)
+  })
+
+  test('a long list is read to its third item, and the rest is said to be on screen', async () => {
+    await speak('Three things to check:\n- the plug\n- the coil\n- the injector\n- the lead\n- the fuse\nStart with the plug.\n')
+    assert.deepEqual(engine.spoken, ['Three things to check:', 'the plug.', 'the coil.', 'the injector.', 'And two more on screen.', 'Start with the plug.'])
+  })
+
+  test('reading it all out reads every item', async () => {
+    const s = tts.createSpeaker({ fullLists: true })
+    s.push('- a\n- b\n- c\n- d\n')
+    await s.end()
+    assert.equal(engine.spoken.length, 4)
+  })
+
+  test('a reply with the name in it is generated once and then starts at once', async () => {
+    assert.equal(tts.phraseReady('Yes, Tam?'), false)
+    await tts.primePhrases(['Yes, Tam?', 'Standing by.'])
+    assert.deepEqual(engine.rendered, ['Yes, Tam?'], 'a recorded line is not generated again')
+    assert.ok(tts.phraseReady('Yes, Tam?'))
+    const s = tts.createSpeaker()
+    s.say('Yes, Tam?')
+    await s.end()
+    assert.equal(engine.spoken.length, 0, 'played from what was kept')
+    assert.match(FakeAudio.all[0].url, /^blob:/)
+  })
+
+  test('the greeting with the name is generated; without one the recording plays', async () => {
+    tts.playIntro('Good morning, Tam. JARVIS is ready.')
+    await flush()
+    assert.deepEqual(engine.spoken, ['Good morning, Tam.', 'JARVIS is ready.'])
+    // Voice 3B's sentence pause inside the greeting, then the line is free.
+    await new Promise((r) => setTimeout(r, PAUSE.sentence + 50))
+    FakeAudio.all = []
+    tts.playIntro()
+    await flush()
+    assert.match(FakeAudio.all[0].url, /^\/audio\/intro-/)
+  })
+
+  test('what is spoken is the written answer in spoken form: one source, no second answer', async () => {
+    tts.setAddressing('', [])
+    const written = 'Battery is 12.6 V. P0301 is stored on GK53 UJL. Idle is 850 rpm.'
+    await speak(`${written} `)
+    const { speakable } = await import('./speechText.ts')
+    assert.equal(engine.spoken.join(' '), speakable(written))
+  })
+})
+
+describe('owner name privacy and the voice queue', () => {
+  beforeEach(() => {
+    engine.available = true
+    engine.failed = false
+    engine.result = 'blob:one'
+    engine.spoken = []
+    engine.speeds = []
+    engine.rendered = []
+    engine.manual = false
+    FakeAudio.all = []
+    FakeAudio.auto = true
+    tts.setAddressing('Tam', ['Tam'])
+  })
+
+  test('the diagnostics never hold the owner’s name', async () => {
+    await speak('Good morning, Tam. JARVIS is ready. ')
+    assert.doesNotMatch(JSON.stringify(tts.diag), /\bTam\b/)
+  })
+
+  test('one reply that names twice says the name once', async () => {
+    await speak('Tam, stop, Tam. ')
+    assert.deepEqual(engine.spoken, ['Tam, stop.'])
+  })
+
+  test('kept phrases are generated only once nothing else is speaking', async () => {
+    FakeAudio.auto = false
+    const s = tts.createSpeaker()
+    s.push('Good morning, Tam. ')
+    const done = s.end()
+    const primed = tts.primePhrases(['I’m here.'])
+    await flush()
+    assert.deepEqual(engine.rendered, [], 'the greeting goes first')
+    FakeAudio.all[0].finish()
+    await done
+    await primed
+    assert.deepEqual(engine.rendered, ['I’m here.'])
+  })
 })

@@ -101,7 +101,7 @@ test('anything more than a plain command goes to the model', () => {
 test('a locally routed command builds the same validated link', () => {
   const link = buildLink(matchOpenCommand('search ebay uk for brake pads'))!
   assert.equal(link.url, 'https://www.ebay.co.uk/sch/i.html?_nkw=brake+pads')
-  assert.equal(spokenOpen(link, true), 'The eBay UK search for brake pads is open, sir.')
+  assert.equal(spokenOpen(link, true), 'The eBay UK search for brake pads is open.')
   assert.match(spokenOpen(link, false), /link is on screen/)
   assert.doesNotMatch(spokenOpen(link, false), /https?:/)
 })
