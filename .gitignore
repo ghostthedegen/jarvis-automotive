@@ -62,3 +62,19 @@ desktop/wake/bin/
 
 # Fetched (pinned, hash-checked) by scripts/vendor.mjs — the voice-check model.
 public/models/
+
+# Bundled at package time by desktop/scripts/bundle-python-worker.mjs (opt-in).
+desktop/python-worker-build/
+desktop/lib/python-worker-pin.cjs
+
+# Hardened / alternative worker builds and alternative pack output (never committed).
+desktop/python-worker-build*/
+# Stale pin staging output from an abandoned pack design (never committed, never deleted by tooling).
+desktop/python-worker-pin-staging/
+/release-*/
+
+# Python-generated files (never committed).
+__pycache__/
+*.pyc
+.venv/
+venv/

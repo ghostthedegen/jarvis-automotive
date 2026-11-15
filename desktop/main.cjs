@@ -437,6 +437,11 @@ function main() {
     return utilityProcess.fork(engine, [`--voice-dir=${dir}`], { serviceName: 'JARVIS voice', stdio: 'ignore' })
   }
   const voice = createVoice({ fork: voiceFork, log: (level, message) => log[level]?.(message) })
+  // Optional dev-only Python diagnostics worker. Inert unless JARVIS_PYTHON_BACKEND=1.
+  const pythonBackend = process.env.JARVIS_PYTHON_BACKEND === '1'
+    ? require('./lib/python-backend.cjs').createPythonBackend({ enabled: true, isPackaged: app.isPackaged, workerDir: path.join(__dirname, '..', 'python', 'src'), log: (level, message) => log[level]?.(message) })
+    : null
+  pythonBackend?.start().catch(() => {})
 
   function watchTestCommands() {
     const file = path.join(AR_TEST, 'command.json')
@@ -1097,7 +1102,7 @@ function main() {
     event.preventDefault()
     log.info('quitting')
     voice.stop()
-    Promise.all([stopBridge(), wake.stop()])
+    Promise.all([stopBridge(), wake.stop(), pythonBackend?.stopWithin(1500)])
       .then(async () => {
         // Closing JARVIS is the other safe moment: a downloaded, verified
         // update installs silently and is there next time it is opened.

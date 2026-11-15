@@ -1,0 +1,43 @@
+Supply-chain note for python-3.12.10-embed-amd64.zip (not shipped; documentation only)
+=====================================================================================
+
+What protects the build: bundle-python-worker.mjs pins the zip by size (11133606)
+and SHA-256 (4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3) and
+checks both BEFORE the archive is parsed (readEmbedZip). The build adds no network
+access and no tool dependency, so nothing below is automated in it.
+
+What python.org publishes next to the zip (https://www.python.org/ftp/python/3.12.10/):
+  .asc       OpenPGP detached signature. Issuer key ID FC624643487034E5 (Steve Dower,
+             Windows binaries); python.org's page https://www.python.org/downloads/metadata/pgp/
+             links the key with fingerprint 7ED10B6531D7C8E1BC296021FC624643487034E5.
+  .sig .crt  Sigstore signature and Fulcio certificate; .sigstore is the Sigstore bundle.
+  .spdx.json SBOM.
+  Identity python.org publishes for 3.12 (https://www.python.org/downloads/metadata/sigstore/):
+  thomas@python.org, OIDC issuer https://accounts.google.com.
+
+Manual one-time check done on 2026-11-14 (offline apart from fetching those files):
+  - openssl x509 on the .crt: subject alternative name email thomas@python.org, Fulcio
+    OIDC issuer extension 1.3.6.1.4.1.57264.1.1 = https://accounts.google.com, issued by
+    sigstore-intermediate, valid 2025-04-08 17:01:05 to 17:11:05 GMT. This matches the
+    identity python.org publishes for 3.12.
+  - openssl dgst -sha256 -verify <public key of the .crt> -signature <base64-decoded .sig> <zip>:
+    "Verified OK". So the zip is signed by the key in that certificate.
+  - Full Sigstore verification, also on 2026-11-14, with sigstore==4.4.0 (tuf 7.0.1,
+    cryptography 50.0.2) in a temporary virtual environment (not part of the build):
+      sigstore verify identity --bundle python-3.12.10-embed-amd64.zip.sigstore \
+        --cert-identity thomas@python.org --cert-oidc-issuer https://accounts.google.com \
+        python-3.12.10-embed-amd64.zip
+    Result: "OK". This checks the certificate chain to the Sigstore (Fulcio) root, the
+    Rekor transparency-log inclusion and the signature over the zip. Negative control:
+    the same command with --cert-identity someone-else@python.org failed (exit 1).
+    (sigstore==3.6.1 could not be installed: its rfc3161-client~=0.1.2 dependency is yanked.)
+  - NOT verified: the OpenPGP signature (the public key is only linked from python.org
+    to keybase.io; it was not fetched).
+
+To repeat in full on a machine with network access:
+  python -m pip install sigstore==4.4.0
+  python -m sigstore verify identity --bundle python-3.12.10-embed-amd64.zip.sigstore \
+      --cert-identity thomas@python.org --cert-oidc-issuer https://accounts.google.com \
+      python-3.12.10-embed-amd64.zip
+  gpg --recv-keys 7ED10B6531D7C8E1BC296021FC624643487034E5   # compare the fingerprint with python.org first
+  gpg --verify python-3.12.10-embed-amd64.zip.asc python-3.12.10-embed-amd64.zip
