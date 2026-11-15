@@ -3794,3 +3794,21 @@ button.ax-vis-card:focus-visible {
   .hud-p-sleep,
   .ax-view-btn { transition: none; }
 }
+
+/* Settings → Personalisation */
+.ax-set-text {
+  width: 100%;
+  min-width: 0;
+  padding: 7px 10px;
+  border: 1px solid var(--ax-line);
+  border-radius: 8px;
+  background: rgba(4, 12, 24, 0.6);
+  color: var(--ax-text);
+  font: inherit;
+  font-size: 13px;
+}
+.ax-set-text:focus-visible { outline: none; border-color: var(--ax-line-hot); }
+.ax-set-text:disabled { opacity: 0.55; }
+.ax-set-freq { flex-wrap: wrap; padding: 8px 18px 0; }
+.ax-set-freq .ax-mode { flex: 1 1 140px; }
+.ax-set-personal-actions { flex-wrap: wrap; padding: 12px 18px 0; }

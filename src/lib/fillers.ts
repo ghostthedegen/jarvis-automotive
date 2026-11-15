@@ -2,51 +2,28 @@
  * Filler speech.
  *
  * A tool call can take ten seconds, and silence that long reads as a crash. So
- * JARVIS says something the instant work starts — then goes quiet until he has
- * an answer. One acknowledgement, no progress chatter.
+ * JARVIS says something the instant real work starts — then goes quiet until
+ * he has an answer. One acknowledgement, and at most one honest update if a
+ * long job moves on to something new; never a timer, never invented progress.
  *
- * The phrasing follows the character's actual grammar rather than generic
- * assistant-speak, which matters more than it sounds:
- *
- *   - Working lines are subjectless present participles: "Compiling.",
- *     "Cross-referencing." Not "I'm now checking" and never "let me".
- *   - There is no snap-to compliance formula. "Right away" and "At once" are
- *     not in his vocabulary; acknowledgement is deferential, not eager.
- *   - No filler words, no enthusiasm, no apology, no exclamation marks.
- *   - "Sir" fronted means urgency; final means routine. These are all routine,
- *     so it goes at the end, and only sometimes.
+ * The register is a capable assistant who knows the person, not a butler and
+ * not a call centre: short, contracted, plain. "On it." "Checking now." No
+ * "Certainly!", no "I'd be happy to", no exclamation marks, and no "sir" — the
+ * owner's name, when it is used at all, is added by the speech layer
+ * (lib/address.ts), never written into these lines.
  */
 
 /** Said as soon as the first tool fires, before any answer exists. */
-const WORKING = [
-  'Working on it, sir.',
-  'Compiling.',
-  'Retrieving.',
-  'Accessing the archive.',
-  'Cross-referencing.',
-  'Running the query now.',
-  'Searching.',
-  'Under way.',
-]
+const WORKING = ['On it.', 'Checking now.', 'Looking now.', 'Give me a moment.', 'Checking.']
 
 /** Acknowledging an order where no tool is involved. */
-const ACKNOWLEDGE = [
-  'As you wish, sir.',
-  'Very good, sir.',
-  'Certainly.',
-  'Understood.',
-  'Consider it done.',
-  'Directly, sir.',
-]
+const ACKNOWLEDGE = ['Done.', 'Got it.', 'Understood.', 'Right.']
 
-/** Answering to his name, before the user has said what they want. */
-const ATTENTION = [
-  'Yes, sir?',
-  'Sir?',
-  'At your service, sir.',
-  'Standing by.',
-  'Awake, sir.',
-]
+/** The old formal replies to his name, recorded with "sir" in them. */
+const FORMAL_ATTENTION = ['Yes, sir?', 'Sir?', 'At your service, sir.', 'Standing by.', 'Awake, sir.']
+
+/** Recorded, so it can always start at once. */
+export const ATTENTION_FALLBACK = 'Standing by.'
 
 /**
  * Avoids repeating the same phrase twice running, which is what makes canned
@@ -65,7 +42,21 @@ function makePicker(pool: string[]) {
 
 export const working = makePicker(WORKING)
 export const acknowledge = makePicker(ACKNOWLEDGE)
-export const attention = makePicker(ATTENTION)
+
+let lastAttention = ''
+
+/**
+ * Answering to his name, from `lines` (lib/address.ts attentionLines), using
+ * only lines whose audio can start at once: the person is about to speak, and
+ * a reply still being generated would talk over them.
+ */
+export function attention(lines: string[] = FORMAL_ATTENTION, ready: (line: string) => boolean = () => true): string {
+  const pool = lines.filter(ready)
+  if (!pool.length) return ATTENTION_FALLBACK
+  const fresh = pool.length > 1 ? pool.filter((l) => l !== lastAttention) : pool
+  lastAttention = fresh[Math.floor(Math.random() * fresh.length)]
+  return lastAttention
+}
 
 /**
  * Naming the task is warmer than a generic acknowledgement and shows the
@@ -94,6 +85,10 @@ type Rule = {
 const FOOTAGE = ['Assembling the footage.', 'Rendering the sequence.']
 
 const BY_TOOL: Rule[] = [
+  // JARVIS's own tools first: they are what a garage uses all day.
+  { server: /jarvis_garage/, tool: /garage/, lines: ['Checking the records.', 'Looking it up.'] },
+  { server: /jarvis_web/, tool: /open_website/, lines: ['Opening it now.'] },
+  { server: /jarvis_eyes/, tool: /^(?:look|watch)$/, lines: ['Having a look.'] },
   // Video sits above image because higgsfield and palmier both do either, so
   // the verb in the tool name is the only thing separating them — a rule on the
   // server alone would send every generate_video to "Rendering."
@@ -129,7 +124,7 @@ const BY_TOOL: Rule[] = [
   {
     server: /elevenlabs|openai-tts/,
     tool: /speech|\bvoice\b|\btts\b|text_to_sound/,
-    lines: ['Synthesising.', 'Working on it, sir.'],
+    lines: ['Generating it now.', 'Working on it.'],
   },
   {
     server: /spotify|sonos/,
@@ -139,7 +134,7 @@ const BY_TOOL: Rule[] = [
   {
     server: /^home|homeassistant|\bhue\b|\bhass\b/,
     tool: /\blights?\b|thermostat|\bdimmer\b/,
-    lines: ['Adjusting it now.', 'Seeing to it, sir.'],
+    lines: ['Adjusting it now.', 'Seeing to it.'],
   },
   {
     server: /github|linear|jira|sentry/,
@@ -158,7 +153,7 @@ const BY_TOOL: Rule[] = [
   {
     server: /\bexa\b|serper|serpapi|perplexity|tavily|brave/,
     tool: /search|\bweb\b|\bfetch\b|crawl|research/,
-    lines: ['Searching.', 'Consulting the record.'],
+    lines: ['Searching now.', 'Looking it up.'],
   },
 ]
 
@@ -199,3 +194,10 @@ export function forTool(toolName: string): string {
   // confident wrong one.
   return working()
 }
+
+/**
+ * Every fixed line above. Short lines are where Voice 3B is weakest ("Checking."
+ * alone came back as "Trekking"), so these are recorded once, each take checked,
+ * and played from file (lib/recorded.ts) rather than generated each time.
+ */
+export const FIXED_LINES: readonly string[] = [...new Set([...WORKING, ...ACKNOWLEDGE, ...FORMAL_ATTENTION, ...BY_TOOL.flatMap((r) => r.lines)])]

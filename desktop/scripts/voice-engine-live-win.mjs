@@ -8,6 +8,9 @@
  * app with a profile of its own and Always Ready off, so it uses no microphone
  * and can run beside an installed JARVIS without touching it. Plays speech
  * through the speakers.
+ *
+ * JARVIS_LIVE_APP=<Windows folder holding JARVIS.exe> tests that copy of the app
+ * instead of copying release/win-unpacked again (Voice 3B makes it 1.8 GB).
  */
 
 import { execFileSync } from 'node:child_process'
@@ -28,7 +31,8 @@ async function waitFor(fn, ms, every = 150) {
   return fn()
 }
 
-if (!existsSync('release/win-unpacked/JARVIS.exe')) {
+const givenApp = process.env.JARVIS_LIVE_APP ?? ''
+if (!givenApp && !existsSync('release/win-unpacked/JARVIS.exe')) {
   console.error('No packaged app. Run `npm run desktop:pack` first.')
   process.exit(1)
 }
@@ -38,7 +42,9 @@ const runWin = `${ps('[IO.Path]::GetTempPath()').replace(/\\$/, '')}\\jarvis-voi
 const run = toWsl(runWin)
 mkdirSync(path.join(run, 'profile'), { recursive: true })
 console.log(`run folder: ${runWin}`)
-cpSync('release/win-unpacked', path.join(run, 'app'), { recursive: true })
+const appWin = givenApp || `${runWin}\\app`
+if (!givenApp) cpSync('release/win-unpacked', path.join(run, 'app'), { recursive: true })
+console.log(`app: ${appWin}`)
 const profile = path.join(run, 'profile')
 writeFileSync(path.join(profile, 'always-ready.json'), JSON.stringify({ enabled: false, startWithWindows: false }))
 
@@ -67,7 +73,7 @@ async function ask(cmd, timeout = 15000) {
   return ev ? (ev.result ?? ev) : null
 }
 const procs = () =>
-  ps(`Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -like ${q(`${runWin}\\app\\*`)} } | ForEach-Object { $_.ProcessId }`).split('\n').filter(Boolean)
+  ps(`Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -like ${q(`${appWin}\\*`)} } | ForEach-Object { $_.ProcessId }`).split('\n').filter(Boolean)
 
 const played = async () => (await ask({ cmd: 'read-tts' }))?.played ?? []
 const after = (list, n) => list.slice(n)
@@ -81,7 +87,7 @@ async function speakAndGet(lines, speakers = 1, timeout = 90000) {
   return { list: after(list, n), ms: Date.now() - t0, all: list }
 }
 
-ps(`Start-Process -FilePath ${q(`${runWin}\\app\\JARVIS.exe`)} -ArgumentList ${q(`--always-ready-test=${runWin}\\profile`)}`)
+ps(`Start-Process -FilePath ${q(`${appWin}\\JARVIS.exe`)} -ArgumentList ${q(`--always-ready-test=${runWin}\\profile`)}`)
 await waitFor(() => events().some((e) => e.type === 'window-created'), 30000)
 
 try {
@@ -95,7 +101,7 @@ try {
   const ready = await waitFor(async () => {
     const s = await ask({ cmd: 'voice-state' })
     return s?.status === 'ready' || s?.status === 'failed' ? s : null
-  }, 30000, 400)
+  }, 150000, 400)
   check('voice engine loaded', ready?.status === 'ready', ready?.failure || `${ready?.loadMs} ms (load plus first generation)`)
   facts.engineLoadMs = ready?.loadMs
   const intro = (await played())[0]
@@ -110,6 +116,7 @@ try {
   check('first reply started promptly', facts.firstReplyMs < 4000, `${facts.firstReplyMs} ms`)
   const memoryAfterFirst = await ask({ cmd: 'voice-state' })
   facts.memory = { workingSetMB: memoryAfterFirst?.memoryMB, privateMB: memoryAfterFirst?.privateMB }
+  facts.device = memoryAfterFirst?.device
 
   const lines = [
     'Good evening, sir. JARVIS systems are online.',
@@ -119,13 +126,22 @@ try {
     'I’ve prepared the customer and vehicle record for your confirmation.',
   ]
   const five = await speakAndGet(lines, 1, 90000)
-  check('all five preview lines spoken', five.list.length === 6, `${five.list.length} pieces`)
+  check('all five preview lines spoken', five.list.length >= 6, `${five.list.length} pieces`)
   check('every piece used the JARVIS voice', five.list.length > 0 && five.list.every((e) => e.engine === 'jarvis'))
   const firstPiece = five.list[0]
   facts.laterFirstSoundMs = firstPiece?.started - firstPiece?.asked
   facts.pieces = five.list.map((e) => ({ chars: e.chars, askedToSoundMs: e.started - e.asked, genMs: e.genMs, playMs: e.ended - e.started, gapBeforeMs: 0 }))
-  for (let i = 1; i < five.list.length; i++) facts.pieces[i].gapBeforeMs = five.list[i].started - five.list[i - 1].ended
+  for (let i = 1; i < five.list.length; i++) {
+    const p = facts.pieces[i]
+    p.gapBeforeMs = five.list[i].started - five.list[i - 1].ended
+    // Where the gap went: waiting for the audio (generation) past the end of the last piece, or the planned pause.
+    p.waitAudioMs = Math.max(0, five.list[i].ready - five.list[i - 1].ended)
+    p.plannedPauseMs = five.list[i].pause
+  }
+  facts.gapSummary = facts.pieces.slice(1).map((p) => `${p.gapBeforeMs}=${p.waitAudioMs > p.plannedPauseMs ? `audio ${p.waitAudioMs}` : `pause ${p.plannedPauseMs}`}`).join(', ')
+  console.log('     gaps', facts.gapSummary)
   console.log('    ', JSON.stringify(facts.pieces))
+  console.log('     stages', JSON.stringify((await ask({ cmd: 'voice-state' }))?.timings))
   check('no sentence was cut short', five.list.every((e) => e.ended - e.started > 700), five.list.map((e) => e.ended - e.started))
   check('no long silence between pieces', facts.pieces.slice(1).every((p) => p.gapBeforeMs < 6000), facts.pieces.map((p) => p.gapBeforeMs))
   check('later reply starts promptly once warm', facts.laterFirstSoundMs < 4000, `${facts.laterFirstSoundMs} ms`)
@@ -156,9 +172,11 @@ try {
   const beforePreview = (await played()).length
   const clicked = await ask({ cmd: 'voice-preview-click' })
   check('preview button pressed', clicked === 'Preview JARVIS Voice', clicked)
-  await waitFor(async () => (await played()).length >= beforePreview + 6, 60000, 600)
+  await waitFor(async () => (await played()).length >= beforePreview + 6, 90000, 600)
+  // Long lines may be more pieces now: wait until nothing new has played for five seconds.
+  for (let n = -1, m = (await played()).length; n !== m; n = m, await sleep(5000), m = (await played()).length);
   const preview = after(await played(), beforePreview)
-  check('preview spoke the five lines in the JARVIS voice', preview.length === 6 && preview.every((e) => e.engine === 'jarvis'), preview.length)
+  check('preview spoke the five lines in the JARVIS voice', preview.length >= 6 && preview.every((e) => e.engine === 'jarvis'), preview.length)
 
   section('Close to tray and back')
   const memTray = await ask({ cmd: 'voice-state' })
@@ -173,6 +191,8 @@ try {
   const back = await speakAndGet(['Welcome back, sir.'], 1, 20000)
   check('voice works after restoring from the tray', back.list.length === 1 && back.list[0].engine === 'jarvis', back.list.length)
   const finalState = await ask({ cmd: 'voice-state' })
+  facts.device = finalState?.device
+  facts.timings = finalState?.timings
   check('still the one engine process', finalState?.status === 'ready', finalState?.status)
   facts.totalMemoryMB = finalState?.processes
   facts.memoryAtRestore = memTray?.memoryMB

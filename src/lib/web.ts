@@ -185,6 +185,6 @@ export function matchOpenCommand(said: string): { site: SiteKey; query?: string 
 export function spokenOpen(link: WebLink, opened: boolean): string {
   const what = link.query ? `The ${SITES[link.site].label} search for ${link.query}` : SITES[link.site].label
   return opened
-    ? `${what} is open, sir.`
-    : "I'm afraid the browser blocked the new tab. The link is on screen, sir."
+    ? `${what} is open.`
+    : "The browser blocked the new tab. The link is on screen."
 }

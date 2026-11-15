@@ -32,7 +32,7 @@ export type DesktopApi = {
   /** Always Ready's wake phrase, heard by the desktop app (desktop/lib/wake.cjs). */
   voice?: {
     warm: () => Promise<boolean>
-    speak: (id: number, text: string) => Promise<{ ok: true; samples: Float32Array; ms: number } | { ok: false; reason: 'failed' | 'cancelled' | 'rejected' }>
+    speak: (id: number, text: string, speed?: number) => Promise<{ ok: true; samples: Float32Array; ms: number } | { ok: false; reason: 'failed' | 'cancelled' | 'rejected' }>
     cancel: (id?: number) => Promise<boolean>
   }
   alwaysReady?: {

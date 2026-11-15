@@ -1,5 +1,8 @@
 import * as voiceEngine from './voiceEngine'
-import { chunkForVoice, isListMarker, speakable } from './speechText'
+import { isListMarker, numberWords, speakable, voicePieces } from './speechText'
+import { addressOnce, addresses, redactNames, stripAddress } from './address'
+import { RECORDED } from './recorded'
+import { forVoice, jitter, modeOf, PAUSE, pauseBefore, speedFor, type Mode } from './delivery'
 
 /**
  * Speech output: one voice, everywhere.
@@ -74,7 +77,7 @@ export const diag = {
   /** Most pieces of speech ever sounding at once. Anything over 1 is a defect. */
   maxPlaying: 0,
   /** The last few pieces played, without their words: engine and timings. */
-  played: [] as Array<{ engine: string; chars: number; asked: number; started: number; ended: number; genMs: number }>,
+  played: [] as Array<{ engine: string; chars: number; asked: number; ready: number; pause: number; started: number; ended: number; genMs: number }>,
 }
 
 /** How many of those it remembers. */
@@ -147,14 +150,54 @@ export function speakingNow(): string {
  */
 let inFlight = 0
 let quietSince = 0
+/**
+ * Pauses being held between two pieces whose audio is ready. Voice 3B's
+ * pauses run to 550 ms, longer than AUDIBLE_TAIL_MS, and he is mid-reply in
+ * them: the listening loop must treat them exactly as it treated the shorter
+ * gaps before, as him still talking ("Hey JARVIS" still interrupts).
+ */
+let holding = 0
 
 /** Room reverb and output latency keep his last syllable at the mic briefly. */
 const AUDIBLE_TAIL_MS = 400
 
 /** Is any speech audible right now, or only just finished? */
 export function audible(): boolean {
-  return inFlight > 0 || Date.now() - quietSince < AUDIBLE_TAIL_MS
+  return inFlight > 0 || holding > 0 || Date.now() - quietSince < AUDIBLE_TAIL_MS
 }
+
+// ---------------------------------------------------------------------------
+// How the person is addressed
+// ---------------------------------------------------------------------------
+
+/**
+ * The owner's chosen address ("Alex", or "sir" if they asked for formal) and
+ * every other word that would address them. Each speaker says the chosen one
+ * at most once and none of the others ever: "sir" and "boss" are taken out
+ * of everything he says unless "sir" is what was chosen.
+ */
+let addressing = { who: '', names: [] as string[] }
+
+export function setAddressing(who: string, names: string[]): void {
+  addressing = { who, names: names.filter(Boolean) }
+}
+
+// ---------------------------------------------------------------------------
+// Rhythm
+// ---------------------------------------------------------------------------
+
+/**
+ * Pauses between pieces come from Voice 3B's delivery (delivery.ts): the
+ * voice trims its own silence, so these are the whole pause. While one is
+ * held the listening loop counts him as talking (see `holding`).
+ */
+/** Voice 3B pieces: the size the approved test was generated at. */
+const VOICE_PIECE_CHARS = 80
+
+/** A list item as written: "- Check the plug", "2. Check the coil". */
+const LIST_ITEM = /^\s*(?:[-•*]|\d{1,2}[.)])\s+\S/
+/** Items of a list read out before the rest are left on screen. */
+export const LIST_SPOKEN = 3
 
 // ---------------------------------------------------------------------------
 // Sentence boundaries
@@ -313,6 +356,9 @@ function shape(text: string): string {
 /** Stripped of markdown and put into words a voice can say: the spoken copy. */
 const forSpeech = (text: string) => speakable(shape(text))
 
+/** The same, as the pieces the voice model is handed: whole clauses, never half a registration. */
+const piecesForVoice = (text: string) => voicePieces(shape(text), VOICE_PIECE_CHARS)
+
 type Item = {
   text: string
   /** Spoken ahead of the queue by say() — a filler, not the answer. */
@@ -322,30 +368,61 @@ type Item = {
   job?: voiceEngine.VoiceJob
   /** When it was asked for, for the timing record. */
   asked?: number
+  /** Silence wanted before it, counted from the end of the piece before. */
+  gap?: number
+  /** The pace the voice is asked to say it at (Voice 3B's delivery). */
+  speed?: number
 }
 
 /** Told when sound actually begins, so the timing trace records what was
  *  heard rather than what was handed to an engine. */
 export type SpeakerHooks = {
   onSound?: (kind: 'filler' | 'answer') => void
+  /**
+   * The first sentence of the answer, before it is spoken: where the owner's
+   * name goes, if this reply should have it. Not called once the name has
+   * been said by this speaker (an acknowledgement may already have used it).
+   */
+  opening?: (sentence: string) => string
+  /** Read every item of a list; otherwise the first few, then "and N more on screen". */
+  fullLists?: boolean
+}
+
+
+/**
+ * Short lines generated once, when the voice is idle, and kept: the replies
+ * to his name that carry the owner's name, which cannot be recorded in
+ * advance and must start as fast as a recording. Only these fixed lines.
+ */
+const phraseCache = new Map<string, Blob>()
+
+/** Resolves once no speaker has anything out or queued. */
+async function quiet(): Promise<void> {
+  while (liveSpeakers.size || inFlight) await new Promise((r) => setTimeout(r, 250))
 }
 
 /**
- * The five replies to his name, recorded in the same voice by the same engine.
- *
- * The listening loop ignores everything but "Hi Jarvis" while he is audible, so
- * this reply has to be over quickly: the person is about to ask their question.
- * Generating it takes about two seconds, in which that question would be
- * dropped. Played from a file it starts as fast as the Windows voice did. Only
- * these exact fixed phrases: nothing a customer said is ever kept.
+ * Generate and keep these lines' audio. Safe to call again; does nothing
+ * without the engine. Each line waits until nothing else is speaking, so the
+ * greeting and any answer always go to the voice model first.
  */
-const RECORDED = new Map([
-  ['Yes, sir?', '/audio/say-yes-sir.wav'],
-  ['Sir?', '/audio/say-sir.wav'],
-  ['At your service, sir.', '/audio/say-at-your-service.wav'],
-  ['Standing by.', '/audio/say-standing-by.wav'],
-  ['Awake, sir.', '/audio/say-awake.wav'],
-])
+export async function primePhrases(lines: string[]): Promise<void> {
+  for (const line of lines) {
+    await quiet()
+    if (!voiceEngine.isAvailable()) return
+    const key = forSpeech(line)
+    if (!key || RECORDED.has(key) || phraseCache.has(key)) continue
+    // Not kept on a failure: it is generated when it is needed instead.
+    const audio = await voiceEngine.render(forVoice(key), speedFor(modeOf(key, { index: 0 }), 0))
+    if (audio) phraseCache.set(key, audio)
+  }
+}
+
+/** Can this line start at once: recorded, or generated and kept? */
+export function phraseReady(line: string): boolean {
+  const key = forSpeech(line)
+  return RECORDED.has(key) || phraseCache.has(key)
+}
 
 /** Every speaker with anything out or queued, so one action can quieten them all. */
 const liveSpeakers = new Set<Speaker>()
@@ -417,6 +494,22 @@ export function createSpeaker(hooks: SpeakerHooks = {}): Speaker {
   const queue: Item[] = []
   let buffer = ''
   let cancelled = false
+  /** This speaker has said the owner's chosen address once already. */
+  let named = false
+  /** The opening hook has had its turn. */
+  let opened = false
+  /** Voice 3B's delivery so far in this reply: sentences, the last one's mode, pieces and pauses. */
+  let sentences = 0
+  let previousMode: Mode | undefined
+  let piecesSaid = 0
+  let pauses = 0
+  /** A blank line came before this sentence: a new section. */
+  let newSection = false
+  /** List items so far in the current run, and how many were left on screen. */
+  let listRun = 0
+  let listDropped = 0
+  /** When the last piece stopped sounding, for measuring a pause. */
+  let lastEnded = 0
   let outLevel = 0
   let pumping = false
   let ticket: ReturnType<typeof enterLine> | null = null
@@ -448,14 +541,45 @@ export function createSpeaker(hooks: SpeakerHooks = {}): Speaker {
       diag.muted++
       return
     }
+    if (!sentence.trim()) {
+      // A blank line between paragraphs: the next sentence starts a section.
+      if (/\n/.test(sentence)) newSection = true
+      return
+    }
+    // The person is addressed once at most, and only as they asked to be.
+    let line = sentence
+    const { who, names } = addressing
+    if (!priority && !opened) {
+      opened = true
+      // A line already worked out with the name in it (a local reply) is left as it is.
+      if (!named && hooks.opening && !(who && addresses(line, who))) line = hooks.opening(line)
+    }
+    const keep = !!who && !named && addresses(line, who)
+    // Trailing line breaks are kept: they are what ends an unpunctuated list item.
+    line = (keep ? addressOnce(line, who, names) : stripAddress(line, names)) + (/\s*$/.exec(line)?.[0] ?? '')
+    if (keep && addresses(line, who)) named = true
     // Shape once here so both engines get the same text — stripped markdown,
-    // and the comma before "sir" that buys the beat.
-    const text = forSpeech(sentence)
-    if (!text) return
+    // and every code, registration and measurement in words.
+    const plain = shape(line)
+    if (!plain) return
+
+    // Voice 3B's delivery: the pace for this kind of sentence, and the pause
+    // before it — a beat after an acknowledgement, more before the key point
+    // or a warning, less between the pieces of one sentence.
+    const ctx = { filler: priority, index: priority ? 0 : sentences, previous: previousMode }
+    const mode = modeOf(plain, ctx)
+    const pause = priority ? 0 : pauseBefore(mode, { ...ctx, section: newSection })
+    newSection = false
+    if (!priority) sentences++
+    previousMode = mode
 
     // The engine takes clauses; the Windows voice has no such limit.
-    const pieces = voiceEngine.isAvailable() ? chunkForVoice(text) : [text]
-    const items = pieces.map((t): Item => ({ text: t, filler: priority, asked: Date.now() }))
+    const pieces = (voiceEngine.isAvailable() ? piecesForVoice(line) : [forSpeech(line)]).filter(Boolean)
+    const items = pieces.map((t, i): Item => {
+      const gap = i ? PAUSE.comma : pause
+      return { text: t, filler: priority, asked: Date.now(), gap: gap ? jitter(gap, pauses++) : 0, speed: speedFor(mode, piecesSaid++) }
+    })
+    if (!items.length) return
     if (priority) {
       // Genuinely ahead of the queue this time. The old `say()` appended to the
       // same chain and only appeared to preempt because it was called when the
@@ -482,7 +606,9 @@ export function createSpeaker(hooks: SpeakerHooks = {}): Speaker {
     diag.engine = 'jarvis'
     const recorded = RECORDED.get(item.text)
     if (recorded) return Promise.resolve(recorded)
-    const job = voiceEngine.speak(item.text)
+    const kept = phraseCache.get(item.text)
+    if (kept) return Promise.resolve(URL.createObjectURL(kept))
+    const job = voiceEngine.speak(forVoice(item.text), item.speed)
     item.job = job
     generating.add(item)
     return job.audio.finally(() => generating.delete(item))
@@ -540,15 +666,36 @@ export function createSpeaker(hooks: SpeakerHooks = {}): Speaker {
         return
       }
       let url = item.audio ? await Promise.race([item.audio, whenCancelled]) : null
+      const readyAt = Date.now()
       if (cancelled) {
         discard(item)
         return
       }
       // Generated before the engine failed, but the fallback has begun: from
       // that moment everything is the Windows voice, so the two never alternate.
-      if (url?.startsWith('blob:') && !voiceEngine.isAvailable()) {
-        URL.revokeObjectURL(url)
+      // Recordings too: they are Voice 3B, so after a failure the Windows voice
+      // says those lines as well.
+      if (url && ((url.startsWith('blob:') && !voiceEngine.isAvailable()) || voiceEngine.hasFailed())) {
+        if (url.startsWith('blob:')) URL.revokeObjectURL(url)
         url = null
+      }
+      // The pause it asked for, less the silence generating it already took.
+      // A monotonic clock: the wall clock can step backwards when Windows corrects it.
+      const wait = item.gap ? item.gap - (performance.now() - lastEnded) : 0
+      if (wait > 0 && lastEnded) {
+        holding++
+        try {
+          await Promise.race([new Promise((r) => setTimeout(r, wait)), whenCancelled])
+        } finally {
+          holding--
+          // The pause ends him being "audible" exactly as the end of a sentence does.
+          if (!holding && !inFlight) quietSince = Date.now()
+        }
+        if (cancelled) {
+          discard(item)
+          if (url?.startsWith('blob:')) URL.revokeObjectURL(url)
+          return
+        }
       }
       inFlight++
       sounding = true
@@ -558,6 +705,10 @@ export function createSpeaker(hooks: SpeakerHooks = {}): Speaker {
         engine: url ? 'jarvis' : 'windows-fallback',
         chars: item.text.length,
         asked: item.asked ?? Date.now(),
+        // When its audio was in hand, and the pause it asked for: a gap is
+        // whichever is later, the audio or the pause.
+        ready: readyAt,
+        pause: item.gap ?? 0,
         started: 0,
         ended: 0,
         genMs: item.job?.ms() ?? 0,
@@ -580,6 +731,7 @@ export function createSpeaker(hooks: SpeakerHooks = {}): Speaker {
         }
       }
       entry.ended = Date.now()
+      lastEnded = performance.now()
       diag.played.push(entry)
       if (diag.played.length > PLAYED_KEPT) diag.played.shift()
     } finally {
@@ -723,7 +875,7 @@ export function createSpeaker(hooks: SpeakerHooks = {}): Speaker {
       }
       watchdog = setTimeout(unwedge, COLD_START_MS)
       diag.spoken++
-      diag.lastText = text.slice(0, 60)
+      diag.lastText = redactNames(text, addressing.names).slice(0, 60)
       diag.voice = u.voice?.name ?? 'default'
       nativeInFlight = true
       finishNative = finish
@@ -740,7 +892,7 @@ export function createSpeaker(hooks: SpeakerHooks = {}): Speaker {
       // is only incremented once the element reports it is actually playing —
       // see the onplaying handler below.
       diag.spoken++
-      diag.lastText = text.slice(0, 60)
+      diag.lastText = redactNames(text, addressing.names).slice(0, 60)
       diag.voice = 'JARVIS Voice'
 
       let read: (() => number) | null = null
@@ -815,6 +967,31 @@ export function createSpeaker(hooks: SpeakerHooks = {}): Speaker {
       })
     })
 
+  /**
+   * One sentence of the answer as it streams in. A long list is read to its
+   * third item and the rest left on screen, said in so many words, so the
+   * spoken answer never claims to be the whole of it.
+   */
+  const take = (sentence: string) => {
+    if (!hooks.fullLists && LIST_ITEM.test(sentence)) {
+      listRun++
+      if (listRun > LIST_SPOKEN) {
+        listDropped++
+        return
+      }
+    } else if (sentence.trim()) {
+      flushList()
+      listRun = 0
+    }
+    enqueue(sentence)
+  }
+  const flushList = () => {
+    if (!listDropped) return
+    const n = listDropped
+    listDropped = 0
+    enqueue(`And ${numberWords(String(n))} more on screen.`)
+  }
+
   const self: Speaker = {
     say(text) {
       liveSpeakers.add(self)
@@ -851,11 +1028,11 @@ export function createSpeaker(hooks: SpeakerHooks = {}): Speaker {
           // Re-scan from after this false boundary by folding it forward.
           const next = SENTENCE_END.exec(rest)!
           const wider = cut + next.index + next[0].length
-          enqueue(buffer.slice(0, wider))
+          take(buffer.slice(0, wider))
           buffer = buffer.slice(wider)
           continue
         }
-        enqueue(candidate)
+        take(candidate)
         buffer = buffer.slice(cut)
       }
 
@@ -864,16 +1041,15 @@ export function createSpeaker(hooks: SpeakerHooks = {}): Speaker {
       if (buffer.length > MAX_UNSPOKEN) {
         const cut = buffer.lastIndexOf(' ', MAX_UNSPOKEN)
         if (cut > 40) {
-          enqueue(buffer.slice(0, cut))
+          take(buffer.slice(0, cut))
           buffer = buffer.slice(cut)
         }
       }
     },
     async end() {
-      if (buffer.trim()) {
-        enqueue(buffer)
-        buffer = ''
-      }
+      if (buffer.trim()) take(buffer)
+      buffer = ''
+      flushList()
       if (cancelled) return
       if (pumping || queue.length) await new Promise<void>((resolve) => drained.push(resolve))
       liveSpeakers.delete(self)
@@ -924,21 +1100,27 @@ let preview: Speaker | null = null
 
 /** The fixed lines Settings plays. They name nobody, so previewing is private. */
 export const PREVIEW_LINES = [
-  'Good evening, sir. JARVIS systems are online.',
-  'Diagnostic trouble code P0301 indicates a cylinder-one misfire.',
-  'Registration Golf Kilo five three Uniform Juliett Lima.',
-  'Battery voltage is twelve point six volts.',
-  'I’ve prepared the customer and vehicle record for your confirmation.',
+  'Good evening. JARVIS is ready.',
+  'P0301 is a misfire on cylinder one.',
+  'I have the registration as GK53 UJL.',
+  'The battery voltage is 12.6 V.',
+  'I’ve prepared the customer and vehicle record. It needs your confirmation.',
 ]
 
-/** Plays the fixed lines, taking over from anything being said. Resolves when finished or stopped. */
-export async function previewVoice(): Promise<void> {
+/**
+ * Plays fixed lines, taking over from anything being said. Resolves when
+ * finished or stopped. Each line is its own reply, as it would be in use.
+ */
+export async function previewVoice(lines: string[] = PREVIEW_LINES): Promise<void> {
   cancelAllSpeech()
-  const speaker = createSpeaker()
-  preview = speaker
-  for (const line of PREVIEW_LINES) speaker.push(`${line} `)
-  await speaker.end()
-  if (preview === speaker) preview = null
+  for (const line of lines) {
+    const speaker = createSpeaker()
+    preview = speaker
+    speaker.push(`${line} `)
+    await speaker.end()
+    if (preview !== speaker) return
+  }
+  preview = null
 }
 
 export function stopPreview(): void {
@@ -952,11 +1134,16 @@ export function introLine(hour = new Date().getHours()): { url: string; text: st
   return { url: `/audio/intro-${part}.wav`, text: `Good ${part}, sir. JARVIS systems are online.` }
 }
 
-/** Speaks the intro, once, without holding up anything else. */
-export function playIntro(): void {
+/**
+ * Speaks the intro, once, without holding up anything else. A greeting with
+ * the owner's name in it cannot be recorded in advance, so it is generated;
+ * the recording is used when the line is exactly the recorded one.
+ */
+export function playIntro(greeting?: string): void {
   const { url, text } = introLine()
   const s = createSpeaker()
-  s.recorded(url, text)
+  if (!greeting || greeting === text) s.recorded(url, text)
+  else s.push(greeting)
   void s.end()
 }
 

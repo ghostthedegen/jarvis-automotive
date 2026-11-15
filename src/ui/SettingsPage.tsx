@@ -10,6 +10,7 @@ import { AiSetup } from './AiSetup'
 import { VoiceId } from './VoiceId'
 import { VoiceOutput } from './VoiceOutput'
 import { StartupSetting } from './StartupSetting'
+import { Personalisation } from './Personalisation'
 
 /**
  * Settings, as a page of their own rather than a drawer over the
@@ -259,6 +260,10 @@ export function SettingsPage({ onMicRetry }: { onMicRetry: () => void }) {
         <section className="ax-set-group" aria-labelledby="set-g-conv">
           <h2 className="ax-set-gh" id="set-g-conv">Conversation</h2>
           <ConversationSettings />
+        </section>
+        <section className="ax-set-group ax-tune" aria-labelledby="set-g-you">
+          <h2 className="ax-set-gh" id="set-g-you">Personalisation</h2>
+          <Personalisation />
         </section>
         <section className="ax-set-group ax-tune" aria-labelledby="set-g-voice">
           <h2 className="ax-set-gh" id="set-g-voice">Voice</h2>

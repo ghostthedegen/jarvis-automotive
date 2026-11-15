@@ -147,7 +147,7 @@ export async function ask(
       // App speaks the deltas; the returned text only feeds history, so a line
       // that is merely returned is a line nobody ever hears.
       if (final.stop_reason === 'refusal') {
-        const line = "I can't help with that one, sir."
+        const line = "I can't help with that one."
         handlers.onText(line)
         return { text: line, tools: usedTools }
       }
@@ -157,7 +157,7 @@ export async function ask(
         handlers.onText(line)
         text += line
       } else if (final.stop_reason === 'pause_turn') {
-        const line = ' That is taking longer than it should, sir. Ask me again.'
+        const line = ' That’s taking longer than it should. Ask me again.'
         handlers.onText(line)
         text += line
       }

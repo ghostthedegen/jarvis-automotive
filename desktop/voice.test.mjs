@@ -49,6 +49,20 @@ describe('the voice engine controller', () => {
     assert.deepEqual(await p, { ok: true, samples, ms: 7 })
   })
 
+  test('new requests do not postpone the stall deadline; only the engine answering does', async () => {
+    const { voice, engine, timers } = setup()
+    voice.warm()
+    engine.reply({ type: 'ready', loadMs: 10 })
+    const p1 = voice.speak(1, 'One.')
+    const armed = timers.length
+    voice.speak(2, 'Two.')
+    voice.speak(3, 'Three.')
+    assert.equal(timers.length, armed, 'no new deadline while one is running')
+    timers.filter((t) => t.fn).at(-1).fn()
+    assert.equal(voice.state().status, 'failed')
+    assert.equal((await p1).reason, 'failed')
+  })
+
   test('a sentence asked for during loading waits, and starts the engine if needed', async () => {
     const { voice, engine, forks } = setup()
     const p = voice.speak(1, 'Early.')
@@ -118,6 +132,52 @@ describe('the voice engine controller', () => {
     assert.equal((await voice.speak(2, 'Late.')).reason, 'cancelled')
   })
 
+  test('passes the delivery pace for the piece, and refuses one outside Voice 3B\'s range', async () => {
+    const { voice, engine } = setup()
+    voice.warm()
+    engine.reply({ type: 'ready', loadMs: 10 })
+    void voice.speak(1, 'Checking.', 1.16)
+    assert.deepEqual(engine.sent.at(-1), { type: 'speak', id: 1, text: 'Checking.', speed: 1.16 })
+    for (const bad of [0.5, 2, Number.NaN, '1.1', null]) assert.equal((await voice.speak(2, 'x', bad)).reason, 'rejected')
+    assert.equal(engine.sent.filter((m) => m.type === 'speak').length, 1)
+  })
+
+  test('loading has a fixed deadline: requests while loading do not extend it', async () => {
+    const { voice, timers } = setup()
+    voice.warm()
+    const p = voice.speak(1, 'Early.')
+    void voice.speak(2, 'Also early.')
+    const armed = timers.filter((t) => t.fn)
+    assert.equal(armed.length, 1, 'one timer: the load deadline')
+    assert.equal(armed[0].ms, 180_000)
+    armed[0].fn()
+    assert.equal((await p).reason, 'failed')
+    assert.equal(voice.state().status, 'failed')
+  })
+
+  test('a late message from an engine that has been given up on changes nothing', async () => {
+    const { voice, engine, timers } = setup()
+    voice.warm()
+    timers.filter((t) => t.fn)[0].fn()
+    engine.reply({ type: 'ready', loadMs: 1 })
+    assert.equal(voice.state().status, 'failed')
+    voice.stop()
+    engine.reply({ type: 'ready', loadMs: 1 })
+    assert.equal(voice.state().status, 'stopped')
+  })
+
+  test('an engine that cannot be sent to fails like any other, and settles the request', async () => {
+    const { voice, engine } = setup()
+    voice.warm()
+    engine.reply({ type: 'ready', loadMs: 1 })
+    engine.postMessage = () => {
+      throw new Error('gone')
+    }
+    assert.equal((await voice.speak(1, 'Hello.')).reason, 'failed')
+    assert.equal(voice.state().status, 'failed')
+    assert.equal(voice.state().pending, 0)
+  })
+
   test('refuses malformed requests without harming the engine', async () => {
     const { voice, engine, forks } = setup()
     assert.equal((await voice.speak('1', 'x')).reason, 'rejected')
@@ -148,6 +208,10 @@ describe('what ships', () => {
     const s = source('./voice-engine/engine.cjs')
     assert.ok(s.indexOf('net.Socket.prototype.connect = refuse') < s.indexOf("require('kokoro-js')"))
     assert.match(s, /globalThis\.fetch = async \(\) => refuse\(\)/)
+    // Every other route out is closed before any model code loads too.
+    const firstModel = s.indexOf("require('@huggingface/transformers')")
+    for (const block of ['dgram.Socket.prototype.send', "require('node:dns')", "'node:https'", "require('node:tls').connect = refuse", 'cp[k] = refuse', "require('node:worker_threads').Worker", 'chromium.fetch = async () => refuse()'])
+      assert.ok(s.indexOf(block) > 0 && s.indexOf(block) < firstModel, block)
     assert.match(s, /allowRemoteModels = false/)
     assert.doesNotMatch(s, /console\.(log|info|warn|error)/)
   })
@@ -163,6 +227,12 @@ describe('what ships', () => {
     assert.match(s, /'onnx\/model\.onnx': '[0-9a-f]{64}'/)
     assert.match(s, /eSpeak-NG-COPYING/)
     assert.match(s, /THIRD-PARTY-NOTICES/)
+    // Every runtime that ships beside the engine has its full licence text, pinned.
+    for (const f of ['onnxruntime-LICENSE.txt', 'onnxruntime-ThirdPartyNotices.txt', 'DirectML-LICENSE.txt', 'DirectML-ThirdPartyNotices.txt', 'chatterbox-LICENSE.txt']) {
+      assert.match(s, new RegExp(`'${f.replace('.', '\\.')}': '[0-9a-f]{64}'`), f)
+      assert.ok(readFileSync(new URL(`./voice-3b/licenses/${f}`, import.meta.url), 'utf8').length > 500, f)
+    }
+    assert.match(readFileSync(new URL('./voice-3b/licenses/DirectML-LICENSE.txt', import.meta.url), 'utf8'), /MICROSOFT DIRECTX MACHINE LEARNING/)
   })
 
   test('the old unlicensed recording is neither played nor packaged', () => {
