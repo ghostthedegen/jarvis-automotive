@@ -11,6 +11,7 @@ import type { Dtc, Finding, FindingStatus, ScanCase, ScanReport, VehicleInfo } f
 import { Icon } from './Shell'
 import { AnswerText } from './AnswerText'
 import { LiveData } from './LiveData'
+import { DiagnosticsValidationPanel } from './DiagnosticsValidationPanel'
 
 /**
  * Vehicle Diagnostics: an imported scan, read back as findings.
@@ -376,6 +377,7 @@ function Findings({ c, onAsk, up }: { c: ScanCase; onAsk: (q: string) => void; u
         ) : (
           <p className="sw-missing">No readings were extracted from this file.</p>
         )}
+        <DiagnosticsValidationPanel report={r} />
       </Section>
 
       <Section

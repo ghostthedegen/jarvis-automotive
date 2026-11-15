@@ -46,6 +46,10 @@ contextBridge.exposeInMainWorld(
       exportWorkbook: () => ipcRenderer.invoke('jarvis:garage-export'),
       openReceipt: (ref) => ipcRenderer.invoke('jarvis:garage-open-receipt', String(ref)),
     }),
+    /** Validate a small DTC/readings snapshot with the optional diagnostics worker (desktop/lib/diagnostics-ipc.cjs). */
+    diagnostics: Object.freeze({
+      validateSnapshot: (snapshot) => ipcRenderer.invoke('jarvis:diagnostics-validate-snapshot', snapshot),
+    }),
     /** Always Ready (desktop/lib/wake.cjs): "Hey Jarvis" heard with the window closed or behind. */
     alwaysReady: Object.freeze({
       /**
