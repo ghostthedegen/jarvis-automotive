@@ -442,6 +442,8 @@ function main() {
     ? require('./lib/python-backend.cjs').createPythonBackend({ enabled: true, isPackaged: app.isPackaged, workerDir: path.join(__dirname, '..', 'python', 'src'), log: (level, message) => log[level]?.(message) })
     : null
   pythonBackend?.start().catch(() => {})
+  // Renderer -> worker snapshot check; answers 'disabled' when the worker is off.
+  require('./lib/diagnostics-ipc.cjs').register({ ipcMain, isTrusted: (url) => sec.isTrusted(url, trusted), backend: pythonBackend, log: (level, message) => log[level]?.(message) })
 
   function watchTestCommands() {
     const file = path.join(AR_TEST, 'command.json')

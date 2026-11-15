@@ -59,6 +59,8 @@ export type DesktopApi = {
   ai?: DesktopAi
   /** Settings → Voice ID (desktop/lib/voiceprint.cjs). Older builds lack it. */
   voiceprint?: DesktopVoiceprint
+  /** Snapshot validation by the optional diagnostics worker. Older builds lack it. */
+  diagnostics?: { validateSnapshot: (snapshot: unknown) => Promise<unknown> }
 }
 
 /** The stored Voice ID profile; see src/lib/speaker.ts for its shape. */
