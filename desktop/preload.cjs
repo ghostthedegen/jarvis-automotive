@@ -52,6 +52,13 @@ contextBridge.exposeInMainWorld(
     }),
     /** Always Ready (desktop/lib/wake.cjs): "Hey Jarvis" heard with the window closed or behind. */
     alwaysReady: Object.freeze({
+      onListener: (fn) => {
+        const listener = (_event, payload) => {
+          if (payload && typeof payload.listening === 'boolean') fn(payload.listening)
+        }
+        ipcRenderer.on('jarvis:ar-listener', listener)
+        return () => ipcRenderer.removeListener('jarvis:ar-listener', listener)
+      },
       /**
        * fn() once per wake: for a wake that opened this window (taken when the
        * page subscribes) and for each one while it is open. Returns an unsubscribe.

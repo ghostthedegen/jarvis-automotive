@@ -299,3 +299,82 @@ export function speechFocus(pcm16k: Float32Array): SpeechFocus {
   }
   return { pcm: out, totalS, speechS, regions, sentS: out.length / 16000, leadS: lead / perS, tailS: tail / perS }
 }
+
+/**
+ * The first `seconds` of what the speech model would be sent: the speech
+ * focus, cut to that length. `whole` is true when the focus is no longer than
+ * that, so there is nothing to cut and the caller sends the recording as it
+ * is. Used to look for a phrase that has to open a recording without paying
+ * for transcribing all twenty seconds of a room.
+ */
+export function focusHead(pcm16k: Float32Array, seconds: number): { pcm: Float32Array; whole: boolean } {
+  const n = Math.max(0, Math.floor(seconds * 16000))
+  if (pcm16k.length <= n) return { pcm: pcm16k, whole: true }
+  const focus = speechFocus(pcm16k).pcm
+  if (focus.length <= n) return { pcm: focus, whole: true }
+  return { pcm: focus.slice(0, n), whole: false }
+}
+
+const PIECE_F = 320
+
+/** RMS of every 20 ms frame of 16 kHz audio. */
+export function frameLevels(pcm16k: Float32Array): Float32Array {
+  const n = Math.floor(pcm16k.length / PIECE_F)
+  const out = new Float32Array(n)
+  for (let f = 0; f < n; f++) {
+    let s = 0
+    for (let i = f * PIECE_F; i < (f + 1) * PIECE_F; i++) s += pcm16k[i] * pcm16k[i]
+    out[f] = Math.sqrt(s / PIECE_F)
+  }
+  return out
+}
+
+/**
+ * Where to cut a long recording into pieces of at most `maxS` seconds, each cut
+ * at a pause: the middle of the longest quiet stretch (200 ms or more, under a
+ * quarter of the recording's 75th-percentile level) between `minS` and `maxS`
+ * seconds into the piece, otherwise the quietest 100 ms there. [start, end)
+ * sample ranges that cover the recording once, in order.
+ */
+export function splitAtPauses(pcm16k: Float32Array, maxS = 8, minS = 3): [number, number][] {
+  const e = frameLevels(pcm16k)
+  const n = e.length
+  const per = 16000 / PIECE_F
+  const ref = Array.from(e).sort((a, b) => a - b)[Math.floor(n * 0.75)] || 1e-4
+  const quiet = (f: number) => e[f] < ref * 0.25
+  const out: [number, number][] = []
+  let start = 0
+  while ((n - start) / per > maxS) {
+    const best = cutPoint(e, start, per, maxS, minS, quiet)
+    out.push([start * PIECE_F, best * PIECE_F])
+    start = best
+  }
+  out.push([start * PIECE_F, pcm16k.length])
+  return out
+}
+
+function cutPoint(e: Float32Array, start: number, per: number, maxS: number, minS: number, quiet: (f: number) => boolean): number {
+  const n = e.length
+  let best = -1
+  let bestLen = 0
+  for (let f = start + minS * per; f < start + maxS * per && f < n; f++) {
+    let g = f
+    while (g < n && quiet(g)) g++
+    if (g - f > bestLen) {
+      bestLen = g - f
+      best = f + ((g - f) >> 1)
+    }
+    f = Math.max(f, g)
+  }
+  if (best >= 0 && bestLen >= 10) return best
+  let low = Infinity
+  for (let f = start + minS * per; f < start + maxS * per && f < n - 5; f++) {
+    let sum = 0
+    for (let k = 0; k < 5; k++) sum += e[f + k]
+    if (sum < low) {
+      low = sum
+      best = f + 2
+    }
+  }
+  return best
+}

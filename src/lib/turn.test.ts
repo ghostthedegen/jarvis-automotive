@@ -381,3 +381,22 @@ describe('interrupt phrase', () => {
     assert.equal(afterInterrupt('Hi Jarvis.'), '')
   })
 })
+
+describe('assembler: sound that is not the speaker', () => {
+  beforeEach(() => mock.timers.enable({ apis: ['setTimeout', 'Date'] }))
+  afterEach(() => mock.timers.reset())
+
+  test('a held command is sent the moment the speaker’s own silence is long enough, however often other sound calls activity()', () => {
+    const { a, sent } = rig({ continueSilenceMs: 3000 })
+    a.feed('what should the boost pressure be and', quiet(650))
+    // Something else keeps opening the detector every 20 s: each start holds again.
+    for (let i = 0; i < 4; i++) {
+      mock.timers.tick(i ? 20_000 : 500)
+      a.activity()
+    }
+    assert.deepEqual(sent, [], 'held while it keeps being extended, as before')
+    // A rejection of that sound settles on the speaker's own silence (80 s): sent at once.
+    a.settle(80_000)
+    assert.deepEqual(sent, ['what should the boost pressure be and'])
+  })
+})

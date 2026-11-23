@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Scene } from './scene/Scene'
 import { Hud } from './ui/Hud'
 import { Boot } from './ui/Boot'
@@ -57,6 +57,7 @@ import {
 } from './lib/brain'
 import { startAnalyser, micLevel, releaseMic, MicReleasedError } from './lib/audio'
 import { voiceAllowed } from './lib/voiceMode'
+import { micDecision, RELEASE_AFTER_MS, trayStandbyAvailable } from './lib/voiceStandby'
 import { probeCapabilities, readAiStatus } from './lib/capabilities'
 import { desktop } from './lib/desktop'
 import { env } from './config'
@@ -186,6 +187,17 @@ export default function App() {
 
   /** The window is hidden in the tray (jarvis:window-visible). */
   const inTray = useRef(false)
+  const [trayGeneration, setTrayGeneration] = useState(0)
+  /** The command window open now, for the voice loop's one-utterance and follow-up rules. */
+  const listenWindow = useRef<{ kind: 'await' | 'follow-up'; id: number }>({ kind: 'await', id: 0 })
+  /** The tray wake listener stands in for the page while it is dormant (lib/voiceStandby.ts). */
+  const trayStandby = useRef(false)
+  /** The voice loop is being started: not to be started again. */
+  const startingVoice = useRef(false)
+  const releaseTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const handover = useRef<{ started: number; confirmed: boolean; timer: ReturnType<typeof setTimeout> } | null>(null)
+  const handoverFailed = useRef(false)
+  const stopClap = useRef<(() => void) | null>(null)
   const backFromTrayAt = useRef(0)
 
   const silence = () => {
@@ -284,8 +296,22 @@ export default function App() {
     }
     s.setPhase('listening')
     sfx.play('listen')
+    listenWindow.current = { kind: window === AWAIT_SPEECH_MS ? 'await' : 'follow-up', id: listenWindow.current.id + 1 }
     idleWindow.current = window
     armIdle()
+  }
+
+  /**
+   * After an answer: stay open for a follow-up for as long as the setting says,
+   * or, with it Off, go to standby and wait for "Hey JARVIS", Space or the button.
+   */
+  const afterAnswer = () => {
+    const ms = store.getState().followUpMs
+    if (ms > 0) return listen(ms)
+    const s = store.getState()
+    clearIdle()
+    s.setCaption('')
+    s.setPhase('dormant')
   }
 
   /**
@@ -300,7 +326,7 @@ export default function App() {
     if (next) {
       inputSource.current = 'chat'
       void respond(next)
-    } else listen(store.getState().followUpMs)
+    } else afterAnswer()
   }
 
   // -- one turn -------------------------------------------------------------
@@ -805,7 +831,7 @@ export default function App() {
             void l.end().then(() => {
               if (stale() || speaker.current !== l) return
               speaker.current = null
-              listen(store.getState().followUpMs)
+              afterAnswer()
             })
           },
           onText: (delta) => {
@@ -980,7 +1006,7 @@ export default function App() {
         // Stay open. Having to say his name again to add one more sentence is
         // the difference between a conversation and a vending machine. How long
         // is the user's call (the conversation timeout under the composer).
-        else listen(store.getState().followUpMs)
+        else afterAnswer()
       }
     }
   }
@@ -1238,6 +1264,15 @@ export default function App() {
     // In the tray the microphone is the background listener's.
     if (inTray.current) return
     const gen = ++voiceGen.current
+    startingVoice.current = true
+    try {
+      await openVoice(gen)
+    } finally {
+      if (gen === voiceGen.current) startingVoice.current = false
+    }
+  }
+
+  const openVoice = async (gen: number) => {
     // Waited for before the microphone opens: two captures at once is what
     // stalled the tray listener.
     await desktop()?.alwaysReady?.claimMic?.()
@@ -1272,6 +1307,7 @@ export default function App() {
         onUtterance,
         onError: onVoiceError,
         onStatus: (m) => store.getState().setMic(m),
+        window: () => listenWindow.current,
       })
     } catch (err) {
       // Nothing is listening here, so the tray listener must have it back,
@@ -1300,6 +1336,7 @@ export default function App() {
   const stopListening = () => {
     clearBootPrefix()
     voiceGen.current++
+    startingVoice.current = false
     voice.current?.cancel()
     voice.current?.stop()
     voice.current = null
@@ -1325,6 +1362,62 @@ export default function App() {
     stopListening()
     store.getState().setError(null)
     void startListening()
+  }
+
+  /**
+   * The microphone follows the state (lib/voiceStandby.ts): held while there is
+   * a conversation, and while there is none and nothing else is listening;
+   * given back to the tray wake listener a moment after he goes dormant.
+   */
+  const cancelHandover = () => {
+    if (handover.current) clearTimeout(handover.current.timer)
+    handover.current = null
+  }
+
+  const reclaimHandover = () => {
+    const trial = handover.current
+    if (!trial) return
+    const gapStart = trial.confirmed ? Date.now() : trial.started
+    cancelHandover()
+    handoverFailed.current = true
+    if (micDecision({ phase: store.getState().phase, voiceMode: store.getState().voiceMode, inTray: inTray.current, trayStandby: trayStandby.current }) === 'release') {
+      if (!voice.current && !startingVoice.current) {
+        void startListening().then(() => {
+          if (voice.current) console.info(`[jarvis] standby deaf gap ms=${Math.max(0, Date.now() - gapStart)}`)
+        })
+      }
+    }
+  }
+
+  const syncMic = () => {
+    const s = store.getState()
+    const d = micDecision({ phase: s.phase, voiceMode: s.voiceMode, inTray: inTray.current, trayStandby: trayStandby.current })
+    if (d !== 'release') cancelHandover()
+    if (d !== 'release' && releaseTimer.current) {
+      clearTimeout(releaseTimer.current)
+      releaseTimer.current = null
+    }
+    if (d === 'hold') {
+      if (!voice.current && !startingVoice.current) void startListening()
+    } else if (d === 'release' && !voice.current && !startingVoice.current && !handover.current) {
+      void startListening().then(() => { if (voice.current) syncMic() })
+    } else if (d === 'release' && !handoverFailed.current && voice.current && !releaseTimer.current) {
+      releaseTimer.current = setTimeout(function release() {
+        releaseTimer.current = null
+        const now = store.getState()
+        const still = micDecision({ phase: now.phase, voiceMode: now.voiceMode, inTray: inTray.current, trayStandby: trayStandby.current })
+        if (still !== 'release' || !voice.current) return
+        // Words still on their way to the recogniser are not thrown away.
+        if (voice.current.pending() || voice.current.held()) {
+          releaseTimer.current = setTimeout(release, 500)
+          return
+        }
+        const started = Date.now()
+        const timer = setTimeout(reclaimHandover, 3000)
+        handover.current = { started, confirmed: false, timer }
+        stopListening()
+      }, RELEASE_AFTER_MS)
+    }
   }
 
   // -- power on -------------------------------------------------------------
@@ -1634,20 +1727,36 @@ export default function App() {
   useEffect(() => {
     // Listening for a clap is still listening: not with Voice Mode off.
     if (phase !== 'offline' || !store.getState().voiceMode) return
+    // In the tray the microphone is the background listener's.
+    if (inTray.current) return
     let live: { stop: () => void } | null = null
     let gone = false
-    void listenForClap(() => {
-      if (!gone) void powerOn()
-    }).then((l) => {
-      if (gone) l.stop()
-      else live = l
-    })
-    return () => {
+    const stop = () => {
       gone = true
       live?.stop()
+      live = null
+    }
+    stopClap.current = stop
+    // Claimed before the microphone opens, as the voice loop does: a capture
+    // opened behind the tray listener's back is what stalled it. The voice
+    // loop's own claim is idempotent, so this needs no release of its own.
+    void (async () => {
+      await desktop()?.alwaysReady?.claimMic?.()
+      if (gone || inTray.current) return
+      const l = await listenForClap(() => {
+        if (!gone) void powerOn()
+      })
+      if (gone || inTray.current) l.stop()
+      else live = l
+    })()
+    return () => {
+      stop()
+      if (stopClap.current === stop) stopClap.current = null
+      // Nothing took the microphone over from the clap listener: give it back.
+      if (!store.getState().voiceMode) desktop()?.alwaysReady?.voiceActive?.(false)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [phase])
+  }, [phase, trayGeneration])
 
   // -- Always Ready -----------------------------------------------------------
 
@@ -1749,11 +1858,16 @@ export default function App() {
     return ready.onWindowVisible((visible) => {
       if (visible === !inTray.current) return
       inTray.current = !visible
+      if (!visible) stopClap.current?.()
+      setTrayGeneration((generation) => generation + 1)
       const s = store.getState()
       // The HUD: the core settles while hidden; the task and its result stay
       // as they are, so coming back shows exactly where things got to.
       useAssistant.getState().setSleeping(!visible)
       if (!visible) {
+        cancelHandover()
+        if (releaseTimer.current) clearTimeout(releaseTimer.current)
+        releaseTimer.current = null
         // A walk-through speaking now keeps its place but stops talking; it
         // must also give the conversation back, as a finished answer does,
         // or the phase stays 'speaking' and the restored window only hears
@@ -1787,9 +1901,10 @@ export default function App() {
         stopListening()
         return
       }
+      handoverFailed.current = false
       backFromTrayAt.current = Date.now()
       setVoiceOutput(voiceAllowed({ voiceMode: s.voiceMode, voiceResponse: s.voiceResponse }).speak)
-      if (s.voiceMode && s.phase !== 'offline' && s.phase !== 'boot' && !voice.current) void startListening()
+      syncMic()
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
@@ -1847,13 +1962,57 @@ export default function App() {
   const booted = phase !== 'offline' && phase !== 'boot'
   useEffect(() => {
     if (!booted) return
-    if (voiceMode) {
-      if (!voice.current) void startListening()
-    } else {
+    if (voiceMode) syncMic()
+    else {
+      cancelHandover()
+      if (releaseTimer.current) clearTimeout(releaseTimer.current)
+      releaseTimer.current = null
       stopListening()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [voiceMode, booted])
+
+  // Standing by with Always Ready on, the tray listener hears the wake phrase:
+  // follow the phase, and re-read whether it can (the setting may change).
+  useEffect(() => {
+    let alive = true
+    const onListener = desktop()?.alwaysReady?.onListener
+    const unsubscribeListener = onListener?.((listening) => {
+      const trial = handover.current
+      if (!trial) return
+      if (listening) {
+        if (!trial.confirmed) {
+          trial.confirmed = true
+          clearTimeout(trial.timer)
+          console.info(`[jarvis] standby deaf gap ms=${Math.max(0, Date.now() - trial.started)}`)
+        }
+      } else reclaimHandover()
+    })
+    const check = () =>
+      void trayStandbyAvailable(desktop(), navigator.userAgent).then((ok) => {
+        if (!alive) return
+        trayStandby.current = ok
+        syncMic()
+      })
+    check()
+    const off = store.subscribe((s, prev) => {
+      if (s.phase !== prev.phase) {
+        if (s.phase === 'dormant') handoverFailed.current = false
+        syncMic()
+      }
+    })
+    const poll = setInterval(check, 30_000)
+    return () => {
+      alive = false
+      unsubscribeListener?.()
+      cancelHandover()
+      off()
+      clearInterval(poll)
+      if (releaseTimer.current) clearTimeout(releaseTimer.current)
+      releaseTimer.current = null
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   // -- level pump + keys ----------------------------------------------------
 

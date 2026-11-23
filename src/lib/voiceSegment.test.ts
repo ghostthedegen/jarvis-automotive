@@ -10,20 +10,34 @@ import type { MicStatus, VoiceMode } from './voice.ts'
  * not.
  */
 
+type SegStats = { median: number; p90: number; peak: number; closeReason: string; preRollMs: number }
 type VadHandlers = {
   onStart: () => void
-  onEnd: (audio: { pcm: Float32Array; rate: number }, ms: number, tag?: string) => void
+  onEnd: (audio: { pcm: Float32Array; rate: number }, ms: number, tag?: string, stats?: SegStats) => void
   onLevel: (v: number) => void
   onError: (message: string) => void
   onLost?: () => void
 }
 
 /** Every detector started, newest last, with the handlers it was given. */
-const vads: { h: VadHandlers; live: boolean; speaking: boolean; cuts: number; tags: (string | undefined)[] }[] = []
+const vads: {
+  h: VadHandlers
+  live: boolean
+  speaking: boolean
+  cuts: number
+  tags: (string | undefined)[]
+  /** What the detector reports as quiet time and open-segment age. */
+  quietMs: number
+  speakingMs: number
+  segPeak: number
+  bed: number
+  /** Levels the voice loop taught it as background. */
+  noted: number[]
+}[] = []
 mock.module('./vad.ts', {
   namedExports: {
     startVad: async (h: VadHandlers) => {
-      const v = { h, live: true, speaking: false, cuts: 0, tags: [] as (string | undefined)[] }
+      const v = { h, live: true, speaking: false, cuts: 0, tags: [] as (string | undefined)[], quietMs: 5000, speakingMs: 0, segPeak: 0, bed: 0, noted: [] as number[] }
       vads.push(v)
       return {
         stop: () => (v.live = false),
@@ -34,11 +48,15 @@ mock.module('./vad.ts', {
           v.tags.push(tag)
           return v.speaking
         },
-        meter: () => ({ energy: 0, floor: 0, threshold: 0, speaking: v.speaking, quietMs: 5000 }),
+        noteBackground: (level: number) => void v.noted.push(level),
+        meter: () => ({ energy: 0, floor: 0, threshold: 0, speaking: v.speaking, quietMs: v.quietMs, bed: v.bed, speakingMs: v.speakingMs, segPeak: v.segPeak }),
       }
     },
   },
 })
+/** Voice ID is off by policy; the tests of its kept code switch it on with `enrolled`. */
+let gateOn = false
+mock.module('./voiceIdPolicy.ts', { namedExports: { voiceIdGate: () => gateOn } })
 mock.module('./audio.ts', { namedExports: { getMic: async () => ({}), micDevice: () => 'Test Microphone', MicReleasedError: class extends Error {} } })
 mock.module('./tts.ts', { namedExports: { speakingNow: () => '' } })
 mock.module('./capabilities.ts', { namedExports: { caps: () => ({ stt: false, tts: false }) } })
@@ -76,6 +94,9 @@ const voiceId = {
   enrolled: false,
   next: (): FakeVerdict => ({ verdict: 'match', score: 0.7, voicedS: 1.5 }),
   checked: 0,
+  /** Times the profile was asked for / refreshed. */
+  required: 0,
+  refreshed: 0,
   /** The samples each check was handed. */
   heard: [] as Float32Array[],
   /** How long a check takes, to catch what happens meanwhile. */
@@ -84,9 +105,14 @@ const voiceId = {
 const speakerState = { capturing: false, captureGen: 0 }
 mock.module('./speaker.ts', {
   namedExports: {
-    refreshVoiceProfile: async () => {},
+    refreshVoiceProfile: async () => {
+      voiceId.refreshed++
+    },
     speakerState,
-    voiceIdRequired: async () => voiceId.enrolled,
+    voiceIdRequired: async () => {
+      voiceId.required++
+      return voiceId.enrolled
+    },
     verifySpeaker: async (pcm: Float32Array) => {
       voiceId.checked++
       voiceId.heard.push(pcm)
@@ -344,9 +370,11 @@ test("a segment cut as he stops keeps its own flags: a later segment's are not t
 async function enrolled(body: () => Promise<void>) {
   voiceId.enrolled = true
   voiceId.checked = 0
+  gateOn = true
   try {
     await body()
   } finally {
+    gateOn = false
     voiceId.enrolled = false
     voiceId.delay = 0
     voiceId.next = () => ({ verdict: 'match', score: 0.7, voicedS: 1.5 })
@@ -906,23 +934,19 @@ test('a command with nothing changing around it is delivered, whenever the model
 
 test('the log follows a recording to delivery: durations and counts, and none of the words', async () => {
   const lines = await logged(async () => {
-    await enrolled(async () => {
-      voiceId.next = me
-      const t = await harness()
-      stt.next = async () => 'Beijing secretword.'
-      t.vad().h.onStart()
-      t.vad().h.onEnd(recording(0.3), 3700)
-      await tick(900)
-      assert.equal(t.said.length, 1)
-      t.v.stop()
-    })
+    const t = await harness()
+    stt.next = async () => 'Beijing secretword.'
+    t.vad().h.onStart()
+    t.vad().h.onEnd(recording(0.3), 3700)
+    await tick(900)
+    assert.equal(t.said.length, 1)
+    t.v.stop()
   })
   const text = lines.join('\n')
   const rec = /segment captured \(command, 3700ms, rec (\d+)\)/.exec(text)?.[1]
   assert.ok(rec, text)
-  assert.match(text, new RegExp(`the enrolled voice \\(score 0.63, 1.8s of speech\\), rec ${rec}`))
   assert.match(text, new RegExp(`rec ${rec} \\(command\\): 4\\.3s recorded, 0\\.[56]s speech in 1 regions, 1\\.[56]s sent \\(lead 0\\.3[0-9]s, tail 0\\.6[0-9]s\\); model wrote 2 words, cleanup kept, 2 words final`))
-  assert.match(text, new RegExp(`command delivered \\(2 words, rec ${rec}\\)`))
+  assert.match(text, new RegExp(`command delivered \\(2 words, rec ${rec}(, held \\d+ms after speech end)?\\)`))
   assert.doesNotMatch(text, /Beijing|secretword/i)
 })
 
@@ -980,4 +1004,426 @@ test('words waiting to be sent when the turn is cancelled: the log says those re
     t.v.stop()
   })
   assert.match(lines.join('\n'), /rec \d+: discarded before delivery/)
+})
+
+// -- Voice ID is off: wake phrase, Space and the microphone decide -------------------------------
+
+const statsOf = (closeReason: string, median = 0.031, p90 = 0.05): SegStats => ({ median, p90, peak: 0.06, closeReason, preRollMs: 350 })
+
+/** A voice loop with a command window the test controls, and what it delivered. */
+async function rig(opts: { mode?: VoiceMode; window?: { kind: 'await' | 'follow-up'; id: number }; settings?: Record<string, unknown> } = {}) {
+  const state = { mode: opts.mode ?? 'command', window: opts.window, said: [] as string[], at: [] as number[], wakes: [] as string[], hearing: 0 }
+  const v = await startVoice({
+    mode: () => state.mode,
+    settings: () => ({ ...ENDPOINT_DEFAULTS, endSilenceMs: 400, continueSilenceMs: 400, ...opts.settings }) as never,
+    onWake: (x) => state.wakes.push(x),
+    onInterrupt: () => {},
+    onHearing: () => void state.hearing++,
+    onPartial: () => {},
+    onUtterance: (x) => {
+      state.said.push(x)
+      state.at.push(Date.now())
+    },
+    onError: () => {},
+    window: () => state.window!,
+  })
+  return { state, v, vad: vads.at(-1)! }
+}
+/** Close one recording after opening it (the window is read when it opens). */
+async function say(t: Awaited<ReturnType<typeof rig>>, text: string, ms = 2000, stats?: SegStats, wait = 700) {
+  stt.next = async () => text
+  t.vad.h.onStart()
+  t.vad.h.onEnd(clip(), ms, undefined, stats)
+  await tick(wait)
+}
+
+test('no Voice ID: a command is delivered with no check, no profile read and no model load', async () => {
+  voiceId.checked = 0
+  voiceId.required = 0
+  voiceId.refreshed = 0
+  const t = await rig({ window: { kind: 'await', id: 1 } })
+  await say(t, 'what is the boost pressure on a golf')
+  assert.deepEqual(t.state.said, ['what is the boost pressure on a golf'])
+  assert.deepEqual([voiceId.checked, voiceId.required, voiceId.refreshed], [0, 0, 0])
+  t.v.stop()
+})
+
+test('a stale stored profile is never consulted: nothing is checked, set aside, captioned or blocked', async () => {
+  voiceId.enrolled = true
+  voiceId.checked = 0
+  voiceId.required = 0
+  voiceId.refreshed = 0
+  voiceId.next = tv
+  try {
+    const t = await rig({ window: { kind: 'await', id: 1 } })
+    await say(t, 'confirm the booking for tomorrow morning')
+    assert.deepEqual(t.state.said, ['confirm the booking for tomorrow morning'], 'whoever spoke, a window the user opened takes it')
+    assert.deepEqual([voiceId.checked, voiceId.required, voiceId.refreshed], [0, 0, 0])
+    t.v.stop()
+  } finally {
+    voiceId.enrolled = false
+    voiceId.next = () => ({ verdict: 'match', score: 0.7, voicedS: 1.5 })
+  }
+})
+
+test('Space or the microphone: two different speakers each have the next utterance, once per window', async () => {
+  const t = await rig({ window: { kind: 'await', id: 1 } })
+  await say(t, 'check the intercooler hoses next')
+  assert.deepEqual(t.state.said, ['check the intercooler hoses next'])
+  // The same window again, a second voice: the window had its one utterance.
+  await say(t, 'and the exhaust gasket please')
+  assert.deepEqual(t.state.said, ['check the intercooler hoses next'], 'one utterance per window')
+  // A new press opens a new window, and someone else speaks.
+  t.state.window = { kind: 'await', id: 2 }
+  await say(t, 'order a new air filter')
+  assert.deepEqual(t.state.said, ['check the intercooler hoses next', 'order a new air filter'])
+  t.v.stop()
+})
+
+test('a long utterance in pieces is still one await-window utterance: later pieces join it before delivery', async () => {
+  const t = await rig({ window: { kind: 'await', id: 1 }, settings: { endSilenceMs: 500, continueSilenceMs: 1500 } })
+  t.vad.quietMs = 100
+  await say(t, 'what is the boost pressure on the golf and', 1800, undefined, 50)
+  await say(t, 'what about the idle pressure', 1800, undefined, 2500)
+  assert.equal(t.state.said.length, 1)
+  assert.match(t.state.said[0], /boost pressure.*idle pressure/)
+  t.v.stop()
+})
+
+const followUp = { kind: 'follow-up' as const, id: 7 }
+
+test('follow-up window: a recording as loud as the conversation, closed by silence, is accepted; others are dropped', async () => {
+  const t = await rig({ window: { kind: 'await', id: 1 } })
+  await say(t, 'what is the boost pressure on the golf', 2500, statsOf('silence', 0.05, 0.1))
+  assert.equal(t.state.said.length, 1)
+  t.state.window = followUp
+  // A television: 0.12x the level.
+  await say(t, 'and tonight the detective returns to the village', 4000, statsOf('silence', 0.006, 0.012))
+  // Quiet by half or more.
+  await say(t, 'now what about the idle pressure', 3000, statsOf('silence', 0.02, 0.04))
+  // Capped: sustained sound, not a sentence.
+  await say(t, 'what about the idle pressure please do', 20000, statsOf('hard-cap', 0.05, 0.1))
+  assert.equal(t.state.said.length, 1, 'none of those is a command')
+  // The user, at their own level.
+  await say(t, 'and what about the idle pressure', 3000, statsOf('silence', 0.05, 0.09))
+  assert.equal(t.state.said.length, 2)
+  // One word is not a sentence.
+  await say(t, 'confirm', 1500, statsOf('silence', 0.05, 0.09))
+  assert.equal(t.state.said.length, 2)
+  t.v.stop()
+})
+
+test('follow-up window: sound as loud as the conversation but longer than a sentence-recording is not heard', async () => {
+  const t = await rig({ window: { kind: 'await', id: 1 } })
+  await say(t, 'what is the boost pressure on the golf', 2500, statsOf('silence', 0.05, 0.1))
+  t.state.window = followUp
+  await say(t, 'this goes on and on and on', 16000, statsOf('silence', 0.05, 0.1))
+  assert.equal(t.state.said.length, 1)
+  t.v.stop()
+})
+
+test('follow-up window: the room does not keep the window open (no onHearing from a quiet recording)', async () => {
+  const t = await rig({ window: { kind: 'await', id: 1 } })
+  await say(t, 'what is the boost pressure on the golf', 2500, statsOf('silence', 0.05, 0.1))
+  t.state.window = followUp
+  t.vad.speaking = true
+  t.vad.segPeak = 0.01
+  const before = t.state.hearing
+  t.vad.h.onStart()
+  assert.equal(t.state.hearing, before, 'a quiet start does not re-arm the idle timer')
+  t.vad.segPeak = 0.09
+  t.vad.h.onStart()
+  assert.equal(t.state.hearing, before + 1)
+  t.v.stop()
+})
+
+test('TV only: with no wake phrase and no window, nothing becomes a command and every recording is dropped', async () => {
+  const t = await rig({ mode: 'wake' })
+  for (const text of ['and tonight the detective returns', 'hello hi there Jarvis was here', 'the Travis report says confirm the booking']) {
+    await say(t, text, 3000, statsOf('silence'), 40)
+  }
+  assert.deepEqual(t.state.said, [])
+  assert.deepEqual(t.state.wakes, [])
+  t.v.stop()
+})
+
+test('TV only: a bare name never wakes him, with or without a greeting before other words', async () => {
+  const t = await rig({ mode: 'wake' })
+  await say(t, 'Jarvis turn on the lights', 3000, undefined, 40)
+  await say(t, 'Jarvis, what time is it', 3000, undefined, 40)
+  assert.deepEqual(t.state.wakes, [])
+  await say(t, 'Hey Jarvis, what time is it', 3000, undefined, 40)
+  assert.deepEqual(t.state.wakes, ['what time is it'])
+  t.v.stop()
+})
+
+test('owner over TV: a command in an await window is delivered at once; the TV recording after it is not a continuation', async () => {
+  await virtualClock(async (advance) => {
+    const t = await rig({ window: { kind: 'await', id: 1 }, settings: { endSilenceMs: 1200, continueSilenceMs: 3000 } })
+    const t0 = Date.now()
+    t.vad.quietMs = 650
+    stt.next = async () => 'what should the boost pressure be on the golf'
+    t.vad.h.onStart()
+    t.vad.h.onEnd(clip(), 4000, undefined, statsOf('silence', 0.09, 0.15))
+    await advance(100)
+    // The television opens a quieter recording 0.8 s after the owner stopped, and stays open.
+    t.vad.speaking = true
+    t.vad.speakingMs = 100
+    t.vad.segPeak = 0.012
+    t.vad.h.onStart()
+    await advance(3000)
+    assert.equal(t.state.said.length, 1, 'delivered although the television is still going')
+    assert.ok(t.state.at[0] - t0 <= 2000, `delivered ${t.state.at[0] - t0}ms after the owner stopped`)
+    t.v.stop()
+  })
+})
+
+test('delivery: a finished command goes about 1.2 s after the speaker stops while the television immediately starts and keeps starting recordings', async () => {
+  await virtualClock(async (advance) => {
+    const t = await rig({ window: { kind: 'await', id: 1 }, settings: { endSilenceMs: 1200, continueSilenceMs: 3000 } })
+    const t0 = Date.now()
+    t.vad.quietMs = 650
+    stt.next = async () => 'what should the boost pressure be on the golf'
+    t.vad.h.onStart()
+    t.vad.h.onEnd(clip(), 4000, undefined, statsOf('silence', 0.09, 0.15))
+    await advance(100)
+    stt.next = async () => 'and in tonight’s episode the detective returns'
+    t.vad.speaking = true
+    t.vad.speakingMs = 100
+    t.vad.segPeak = 0.012
+    for (let i = 0; i < 5; i++) {
+      t.vad.h.onStart()
+      await advance(i ? 4000 : 700)
+      t.vad.h.onEnd(clip(), 4000, undefined, statsOf('silence', 0.006, 0.012))
+      t.vad.speakingMs = 100
+    }
+    await advance(2000)
+    assert.equal(t.state.said.length, 1, JSON.stringify(t.state.said))
+    assert.ok(t.state.at[0] - t0 <= 2000, `delivered ${t.state.at[0] - t0}ms after the speaker stopped`)
+    assert.doesNotMatch(t.state.said[0], /detective/)
+    t.v.stop()
+  })
+})
+
+test('delivery: a television as loud as the speaker holds the turn only until the backstop, then it goes', async () => {
+  await virtualClock(async (advance) => {
+    const t = await rig({ window: { kind: 'await', id: 1 }, settings: { endSilenceMs: 1200, continueSilenceMs: 3000 } })
+    const t0 = Date.now()
+    t.vad.quietMs = 650
+    stt.next = async () => 'what should the boost pressure be on the golf and'
+    t.vad.h.onStart()
+    t.vad.h.onEnd(clip(), 4000, undefined, statsOf('silence', 0.09, 0.15))
+    // Loud enough to pass for the speaker going on, opening every second.
+    t.vad.speaking = true
+    t.vad.segPeak = 0.14
+    for (let i = 0; i < 30 && !t.state.said.length; i++) {
+      t.vad.speakingMs = 100
+      t.vad.h.onStart()
+      await advance(1000)
+    }
+    assert.equal(t.state.said.length, 1)
+    assert.ok(t.state.at[0] - t0 <= 8000, `held ${t.state.at[0] - t0}ms`)
+    t.v.stop()
+  })
+})
+
+/** Samples that sound like a long recording to the real resampler and speech focus. */
+const loud = (s: number) => ({ pcm: Float32Array.from({ length: Math.round(16000 * s) }, (_, i) => 0.1 * (i % 2 ? 1 : -1)), rate: 16000 })
+
+test('empty long command retries in pieces and discards them when listening stands down', async () => {
+  const { state, v, vad } = await moving('command')
+  let calls = 0
+  let release = (_: string) => {}
+  stt.next = () => ++calls === 1 ? Promise.resolve('') : new Promise((r) => (release = r))
+  vad.h.onStart()
+  vad.h.onEnd(loud(18), 18000)
+  await tick(100)
+  assert.equal(calls, 2, 'the empty long recording started a split retry')
+  state.mode = 'deaf'
+  release('a command that must be discarded')
+  await tick(100)
+  assert.equal(calls, 2, 'stand-down starts no further pieces')
+  assert.deepEqual(state.said, [])
+  v.stop()
+})
+
+test('wake mode: a long recording that does not open with the phrase sends only its first 4 s to the model', async () => {
+  const t = await harness('wake')
+  sent.length = 0
+  stt.next = async () => 'and then the detective said he was not there at all'
+  t.vad().h.onStart()
+  t.vad().h.onEnd(loud(20), 20000)
+  await tick(30)
+  assert.equal(sent.length, 1)
+  assert.equal(sent[0].length, 4 * 16000, 'the head of a twenty second recording, not all of it')
+  assert.deepEqual(t.wakes, [])
+  t.v.stop()
+})
+
+test('wake mode: a phrase in the head brings the whole recording to the model for the words after it', async () => {
+  const t = await harness('wake')
+  sent.length = 0
+  stt.next = async () => 'Hey Jarvis, add number plate GK53 UJL'
+  t.vad().h.onStart()
+  t.vad().h.onEnd(loud(20), 20000)
+  await tick(30)
+  assert.deepEqual(
+    sent.map((s) => s.length),
+    [4 * 16000, 20 * 16000],
+    'the head first, then all of it',
+  )
+  assert.deepEqual(t.wakes, ['add number plate GK53 UJL'])
+  t.v.stop()
+})
+
+test('wake mode: a recording of 4 s or less is sent whole, once, as before', async () => {
+  const t = await harness('wake')
+  sent.length = 0
+  stt.next = async () => 'Hey Jarvis, what time is it'
+  t.vad().h.onStart()
+  t.vad().h.onEnd(loud(3), 3000)
+  await tick(30)
+  assert.deepEqual(
+    sent.map((s) => s.length),
+    [3 * 16000],
+  )
+  assert.deepEqual(t.wakes, ['what time is it'])
+  t.v.stop()
+})
+
+test('wake mode: stopping during the head never starts the full transcription', async () => {
+  const t = await harness('wake')
+  sent.length = 0
+  let release = (_: string) => {}
+  stt.next = () => new Promise((r) => (release = r))
+  t.vad().h.onStart()
+  t.vad().h.onEnd(loud(20), 20000)
+  await tick(30)
+  t.v.stop()
+  release('Hey Jarvis turn on the lights')
+  await tick(30)
+  assert.equal(sent.length, 1)
+  assert.deepEqual(t.wakes, [])
+})
+
+test('wake mode: standing down during the full transcription discards its result', async () => {
+  const { state, v, vad } = await moving('wake')
+  sent.length = 0
+  let release = (_: string) => {}
+  let calls = 0
+  stt.next = () => ++calls === 1 ? Promise.resolve('Hey Jarvis turn on the lights') : new Promise((r) => (release = r))
+  vad.h.onStart()
+  vad.h.onEnd(loud(20), 20000)
+  await tick(30)
+  assert.equal(calls, 2)
+  state.mode = 'deaf'
+  release('Hey Jarvis turn on the lights')
+  await tick(30)
+  assert.deepEqual(state.wakes, [])
+  assert.deepEqual(state.said, [])
+  v.stop()
+})
+
+test('diagnostics: the line for each recording has numbers and state words, and none of the words said', async () => {
+  const lines = await logged(async () => {
+    const t = await rig({ window: { kind: 'await', id: 1 } })
+    await say(t, 'zanzibarquartz kumquat marmalade for the garage', 3700, statsOf('silence'), 900)
+    t.state.window = { kind: 'follow-up', id: 2 }
+    await say(t, 'zanzibarquartz kumquat marmalade for the garage', 3000, statsOf('silence', 0.004, 0.008), 100)
+    t.v.stop()
+    const w = await rig({ mode: 'wake' })
+    await say(w, 'Hey Jarvis zanzibarquartz kumquat', 2000, undefined, 40)
+    await say(w, 'zanzibarquartz kumquat marmalade', 2000, undefined, 40)
+    w.v.stop()
+  })
+  const text = lines.join('\n')
+  const cmd = lines.find((l) => /rec \d+ \[command\]/.test(l) && /delivered-to-assembler/.test(l))
+  assert.ok(cmd, text)
+  assert.match(cmd, /capture 3\.7s \(pre-roll 0\.35s, close=silence\)/)
+  assert.match(cmd, /level median 0\.031 p90 0\.050 floor 0\.0000 bed 0\.000, queued \d+ms, voiceId=skipped, stt=\d+ words \(raw \d+, cleanup kept\) \(\d+ms\), window=await, wake=na, retrySplit=no, learn=no:na, outcome=delivered-to-assembler/)
+  assert.ok(lines.some((l) => /\[command\].*window=follow-up.*outcome=dropped:follow-up-background/.test(l)), text)
+  assert.ok(lines.some((l) => /\[wake\].*wake=matched@piece 1 \(scanned 1\/1\).*outcome=wake/.test(l)), text)
+  assert.ok(lines.some((l) => /\[wake\].*wake=none \(scanned 1\/1\).*outcome=dropped:not-wake/.test(l)), text)
+  assert.doesNotMatch(text, /zanzibar|kumquat|marmalade|garage/i)
+})
+
+/**
+ * A virtual clock: setTimeout and Date are fake, performance.now follows Date,
+ * and the microtask queue is drained between steps.
+ */
+async function virtualClock<T>(body: (advance: (ms: number) => Promise<void>) => Promise<T>): Promise<T> {
+  mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: 10_000 })
+  Object.defineProperty(performance, 'now', { value: () => Date.now(), configurable: true })
+  const drain = async () => {
+    for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r))
+  }
+  const advance = async (ms: number) => {
+    for (let t = 0; t < ms; t += 100) {
+      mock.timers.tick(100)
+      await drain()
+    }
+  }
+  try {
+    return await body(advance)
+  } finally {
+    mock.timers.reset()
+    delete (performance as unknown as Record<string, unknown>).now
+  }
+}
+
+test('without a profile an active segment continues to hold the pending turn', async () => {
+  await virtualClock(async (advance) => {
+    const t = await harness('command')
+    stt.next = async () => 'what is the boost pressure and'
+    const vad = t.vad()
+    vad.quietMs = 0
+    vad.h.onStart()
+    vad.h.onEnd(clip(), 3000)
+    await advance(100)
+    vad.speaking = true
+    vad.speakingMs = 20_000
+    vad.quietMs = 0
+    vad.h.onStart()
+    await advance(10_000)
+    assert.deepEqual(t.said, [])
+    vad.speaking = false
+    vad.quietMs = 10_000
+    vad.h.onEnd(clip(), 3000)
+    stt.next = async () => ''
+    await advance(3000)
+    assert.equal(t.said.length, 1)
+    t.v.stop()
+  })
+})
+
+test('Voice ID enforced: an unjudged recording queued behind the owner’s words still keeps the turn open', async () => {
+  await virtualClock(async (advance) => {
+    await enrolled(async () => {
+      const said: string[] = []
+      const v = await startVoice({
+        mode: () => 'command',
+        settings: () => ({ ...ENDPOINT_DEFAULTS, endSilenceMs: 500, continueSilenceMs: 500 }),
+        onWake: () => {},
+        onInterrupt: () => {},
+        onHearing: () => {},
+        onPartial: () => {},
+        onUtterance: (t) => said.push(t),
+        onError: () => {},
+      })
+      const vad = vads.at(-1)!
+      const words = ['what is the boost pressure on the golf', 'at idle please']
+      voiceId.next = me
+      stt.next = async () => words.shift() ?? ''
+      voiceId.delay = 300
+      vad.quietMs = 100
+      // The second half is already queued when the first half's words arrive.
+      vad.h.onStart()
+      vad.h.onEnd(clip(), 3000)
+      vad.h.onStart()
+      vad.h.onEnd(clip(), 2000)
+      await advance(5000)
+      v.stop()
+      assert.deepEqual(said, ['what is the boost pressure on the golf at idle please'], 'one turn, not two')
+    })
+  })
 })

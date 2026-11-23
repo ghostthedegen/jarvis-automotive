@@ -8,6 +8,7 @@ import { Icon, SystemStatus } from './Shell'
 import { Updates } from './Updates'
 import { AiSetup } from './AiSetup'
 import { VoiceId } from './VoiceId'
+import { voiceIdGate } from '../lib/voiceIdPolicy'
 import { VoiceOutput } from './VoiceOutput'
 import { StartupSetting } from './StartupSetting'
 import { Personalisation } from './Personalisation'
@@ -128,11 +129,11 @@ function ConversationSettings() {
           <select value={followUpMs} onChange={(e) => setFollowUpMs(Number(e.target.value))}>
             {FOLLOW_UP_CHOICES.map((ms) => (
               <option key={ms} value={ms}>
-                {ms / 1000}s
+                {ms === 0 ? 'Off' : `${ms / 1000}s`}
               </option>
             ))}
           </select>
-          <small>How long he keeps listening after answering</small>
+          <small>How long he keeps listening after answering. Off: say Hey JARVIS or press the microphone each time.</small>
         </label>
         <label className="ax-field" title="Auto reasons in depth about fault codes and symptoms, and answers everything else quickly">
           <span>Reasoning</span>
@@ -269,7 +270,11 @@ export function SettingsPage({ onMicRetry }: { onMicRetry: () => void }) {
           <h2 className="ax-set-gh" id="set-g-voice">Voice</h2>
           <VoiceOutput />
           <VoiceTiming />
-          <VoiceId />
+          {voiceIdGate() ? (
+            <VoiceId />
+          ) : (
+            <p className="ax-set-note">Voice ID is off. JARVIS answers whoever says Hey JARVIS, or presses the microphone or Space.</p>
+          )}
         </section>
         <section className="ax-set-group ax-tune" aria-labelledby="set-g-start">
           <h2 className="ax-set-gh" id="set-g-start">Startup and updates</h2>

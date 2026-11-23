@@ -388,6 +388,7 @@ function main() {
       )
     }
     if (settingsWin && !settingsWin.isDestroyed()) settingsWin.webContents.send('jarvis:ar-state', state)
+    if (win && !win.isDestroyed()) win.webContents.send('jarvis:ar-listener', { listening: state.listener === 'running' })
   }
 
   /**

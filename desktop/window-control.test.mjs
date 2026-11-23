@@ -392,6 +392,32 @@ test('microphone: the page claims it before opening it, so the listener has alre
   assert.equal(h.wake.paused, true)
 })
 
+test('microphone: the clap listener claims it before opening it, and not from the tray', () => {
+  const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
+  const start = app.indexOf("if (phase !== 'offline' || !store.getState().voiceMode) return")
+  assert.ok(start > 0, 'the clap effect is found')
+  const body = app.slice(start, app.indexOf('// -- Always Ready', start))
+  const tray = body.indexOf('if (inTray.current) return')
+  const claim = body.indexOf('await desktop()?.alwaysReady?.claimMic?.()')
+  const listen = body.indexOf('await listenForClap(')
+  assert.ok(tray >= 0 && tray < claim, 'nothing is claimed while in the tray')
+  assert.ok(claim > 0 && claim < listen, 'claimed before the clap listener opens the microphone')
+  // The cleanup must not take the microphone back from a voice loop that has it.
+  assert.match(body, /if \(!store\.getState\(\)\.voiceMode\) desktop\(\)\?\.alwaysReady\?\.voiceActive\?\.\(false\)/)
+})
+
+test('microphone: hide stops the clap listener and restore re-evaluates it', () => {
+  const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
+  const start = app.indexOf("if (phase !== 'offline' || !store.getState().voiceMode) return")
+  const clap = app.slice(start, app.indexOf('// -- Always Ready', start))
+  assert.match(clap, /if \(gone \|\| inTray\.current\) return/)
+  assert.match(clap, /if \(gone \|\| inTray\.current\) l\.stop\(\)/)
+  assert.match(clap, /\[phase, trayGeneration\]/)
+  const tray = app.slice(app.indexOf('// -- closed to the tray'))
+  assert.match(tray, /if \(!visible\) stopClap\.current\?\.\(\)/)
+  assert.match(tray, /setTrayGeneration\(\(generation\) => generation \+ 1\)/)
+})
+
 // -- dashboard car ----------------------------------------------------------------
 
 // The Living Particle redesign shows only the core on Home: the car is no
@@ -407,4 +433,68 @@ test('dashboard car: no longer drawn, and the kept asset is original and cheap t
   assert.doesNotMatch(svg, /<(image|script|foreignObject|animate)/i, 'no embedded image, script or animation')
   assert.doesNotMatch(svg, /https?:\/\/(?!www\.w3\.org)/, 'no external reference')
   assert.equal((svg.match(/<filter/g) ?? []).length, 1, 'a single small blur')
+})
+
+// -- in-window standby: the page lets go of the microphone when dormant, takes it on wake ----------
+
+test('standby: dormant on screen releases the microphone to the tray listener; a wake claims it back', () => {
+  const h = micHarness()
+  h.mic.windowShown()
+  h.mic.pageVoice(true)
+  assert.equal(h.wake.paused, true)
+  h.mic.pageVoice(false) // dormant: the page releases, window still on screen
+  assert.equal(h.wake.paused, false, 'the tray listener hears the wake phrase')
+  assert.equal(h.timers.filter((t) => !t.cleared).length, 0)
+  h.mic.pageVoice(true) // wake: claim
+  assert.equal(h.wake.paused, true, 'one owner again, no duplicate capture')
+})
+
+test('standby: repeated dormant and wake cycles keep exactly one owner at each step', () => {
+  const h = micHarness()
+  h.mic.windowShown()
+  for (let i = 0; i < 5; i++) {
+    h.mic.pageVoice(true)
+    assert.equal(h.wake.paused, true)
+    h.mic.pageVoice(false)
+    assert.equal(h.wake.paused, false)
+  }
+  assert.equal(h.told.length, 1, 'the page is told of the window once, not on each cycle')
+})
+
+test('standby: hiding while dormant leaves the tray listener running; restoring does not pause it until the page claims', () => {
+  const h = micHarness()
+  h.mic.windowShown()
+  h.mic.pageVoice(false)
+  h.mic.windowHidden()
+  assert.equal(h.wake.paused, false)
+  assert.equal(h.timers.length, 0, 'nothing to wait for: the page holds nothing')
+  h.mic.windowShown()
+  assert.equal(h.wake.paused, false, 'dormant page: the listener keeps it')
+  h.mic.pageVoice(true)
+  assert.equal(h.wake.paused, true)
+})
+
+test('standby: a release never takes a microphone the page does not hold, and a late release after hide is harmless', () => {
+  const h = micHarness()
+  h.mic.pageVoice(false)
+  assert.equal(h.wake.paused, false)
+  h.mic.windowShown()
+  h.mic.pageVoice(true)
+  h.mic.windowHidden()
+  h.mic.pageVoice(false)
+  h.mic.pageVoice(false)
+  assert.equal(h.wake.paused, false)
+})
+
+test('standby: the page releases only through the same dormant path, never while a conversation is live (source guards)', () => {
+  const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
+  const sm = app.indexOf('const syncMic = ')
+  const body = app.slice(sm, app.indexOf('// -- power on', sm))
+  assert.match(body, /micDecision\(/)
+  assert.match(body, /pending\(\) \|\| voice\.current\.held\(\)/, 'words on their way are not thrown away')
+  assert.match(body, /stopListening\(\)/)
+  assert.match(app, /const afterAnswer = /)
+  assert.match(app, /if \(ms > 0\) return listen\(ms\)/, 'a follow-up of Off goes to standby')
+  const v = readFileSync(new URL('../src/lib/voiceStandby.ts', import.meta.url), 'utf8')
+  assert.match(v, /if \(i\.phase === 'dormant'\) return i\.trayStandby \? 'release' : 'hold'/)
 })
