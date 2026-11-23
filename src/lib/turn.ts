@@ -278,8 +278,8 @@ export type Assembler = {
    * `quietForMs` is how long they have been silent if not.
    */
   feed: (text: string, at: { active: boolean; quietForMs: number }) => void
-  /** The user has started making sound again: hold whatever is pending. */
-  activity: () => void
+  /** The user has started making sound again: hold whatever is pending, for at most `maxMs` (default: ACTIVE_CEILING_MS). */
+  activity: (maxMs?: number) => void
   /** The user stopped and nothing new was transcribed (a cough, an echo). */
   settle: (quietForMs: number) => void
   /** Send whatever is held right now, if anything. */
@@ -327,10 +327,10 @@ export function makeAssembler(h: {
     else timer = setTimeout(fire, wait)
   }
 
-  const hold = () => {
+  const hold = (maxMs = ACTIVE_CEILING_MS) => {
     clear()
     if (!held || h.settings().inputMode === 'push') return
-    timer = setTimeout(fire, ACTIVE_CEILING_MS)
+    timer = setTimeout(fire, Math.min(maxMs, ACTIVE_CEILING_MS))
   }
 
   return {

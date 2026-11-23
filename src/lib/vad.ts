@@ -33,7 +33,7 @@ export type VadHandlers = {
   onStart: () => void
   /** Speech ended. The segment's samples, in memory, with a short pre-roll
    *  from before the onset so the first consonant is in it. */
-  onEnd: (audio: Captured, ms: number, tag?: string) => void
+  onEnd: (audio: Captured, ms: number, tag?: string, stats?: SegmentStats) => void
   /** 0..1 smoothed input level, for the caption/orb while capturing. */
   onLevel: (v: number) => void
   /** Capture is impossible — no microphone. */
@@ -43,8 +43,22 @@ export type VadHandlers = {
   onLost?: () => void
 }
 
+/** Why a segment closed. `silence` is the normal end; the caps cut continuous
+ *  sound; `cut` is an explicit cut() (push-to-talk Finish, guard end). */
+export type CloseReason = 'silence' | 'soft-cap' | 'hard-cap' | 'cut'
+
+/** What the detector heard while a segment was open: smoothed-energy levels
+ *  (numbers only) and how the segment ended. For diagnostics and for
+ *  noteBackground. */
+export type SegmentStats = { median: number; p90: number; peak: number; closeReason: CloseReason; preRollMs: number }
+
 export type Vad = {
   stop: () => void
+  /** Tell the detector that the last segment was sound that is not the owner
+   *  (a TV, a guest). `level` is its typical smoothed energy: the trigger is
+   *  held above it until it has been gone for a few seconds, so the same
+   *  sound does not open a 20 s recording again and again. */
+  noteBackground: (level: number) => void
   /** Raise the trigger bar while JARVIS speaks, so his own playback leaking
    *  past echo cancellation does not register as the user talking. */
   setGuard: (on: boolean) => void
@@ -56,7 +70,7 @@ export type Vad = {
   cut: (tag?: string) => boolean
   /** Live internals. `quietMs` is how long since the signal was last above
    *  the release level — real silence, which the turn-taking logic times. */
-  meter: () => { energy: number; floor: number; threshold: number; speaking: boolean; quietMs: number }
+  meter: () => { energy: number; floor: number; threshold: number; speaking: boolean; quietMs: number; bed: number; speakingMs: number; segPeak: number }
 }
 
 // ---------------------------------------------------------------------------
@@ -89,6 +103,22 @@ const START_MS = 110
 const SILENCE_MS = 650
 /** Nobody speaks one segment for this long; cut it and transcribe what we have. */
 const MAX_MS = 20000
+/** Past this age a segment ends at a shorter dip, so continuous talk is cut at
+ *  a gap between words rather than mid-word at the hard cap. */
+const SOFT_MS = 12000
+const SOFT_SILENCE_MS = 250
+
+/**
+ * The learned "bed": the level of non-owner sound (a TV) that Voice ID has
+ * rejected. The trigger sits BED_TRIGGER above it, a segment opened over it
+ * closes when the level returns to BED_RELEASE x it, and it is forgotten after
+ * BED_RESET_MS below half of it (the TV went off). Capped so a mistake cannot
+ * deafen the detector.
+ */
+const BED_MAX = 0.08
+const BED_TRIGGER = 1.4
+const BED_RELEASE = 1.2
+const BED_RESET_MS = 4000
 
 /**
  * How often the signal is measured. A timer, not requestAnimationFrame: frames
@@ -120,7 +150,14 @@ const DEAD: Vad = {
   setGuard: () => {},
   live: () => false,
   cut: () => false,
-  meter: () => ({ energy: 0, floor: 0, threshold: 0, speaking: false, quietMs: Infinity }),
+  noteBackground: () => {},
+  meter: () => ({ energy: 0, floor: 0, threshold: 0, speaking: false, quietMs: Infinity, bed: 0, speakingMs: 0, segPeak: 0 }),
+}
+
+function segmentStats(es: number[], closeReason: CloseReason, preRollMs: number): SegmentStats {
+  const s = es.slice().sort((a, b) => a - b)
+  const at = (q: number) => s[Math.min(s.length - 1, Math.floor(s.length * q))] ?? 0
+  return { median: at(0.5), p90: at(0.9), peak: s[s.length - 1] ?? 0, closeReason, preRollMs }
 }
 
 export async function startVad(h: VadHandlers): Promise<Vad> {
@@ -202,6 +239,12 @@ export async function startVad(h: VadHandlers): Promise<Vad> {
   let floor = 0.01
   let smoothEnergy = 0
   let threshold = 0
+  let bed = 0
+  let bedQuietSince = 0
+  let energies: number[] = []
+  let preRollMs = 0
+  /** The loudest smoothed level of the segment open now. */
+  let segPeak = 0
 
   // Segment state.
   let armedAt = 0 // energy first rose; recording may be pre-rolling
@@ -222,16 +265,21 @@ export async function startVad(h: VadHandlers): Promise<Vad> {
     // The pre-roll: what was heard just before the onset, but nothing from
     // before a cut — that belongs to the segment the cut closed.
     const back = Math.min(keepRecent, received - cutAt)
+    preRollMs = Math.round((back / rate) * 1000)
     seg = [lastSamples(recent, back)]
   }
 
   const discardRecorder = () => {
     seg = null
+    segPeak = 0
   }
 
-  const endSegment = (tag?: string) => {
+  const endSegment = (tag?: string, closeReason: CloseReason = 'silence') => {
     const chunks = seg
     const startedAt = speechStartedAt
+    const stats = segmentStats(energies, closeReason, preRollMs)
+    energies = []
+    segPeak = 0
     speaking = false
     speechStartedAt = 0
     seg = null
@@ -244,7 +292,7 @@ export async function startVad(h: VadHandlers): Promise<Vad> {
     // event used to be: a caller of cut() learns it returned true before the
     // segment arrives.
     setTimeout(() => {
-      if (!stopped) h.onEnd({ pcm, rate }, ms, tag)
+      if (!stopped) h.onEnd({ pcm, rate }, ms, tag, stats)
     }, 0)
   }
 
@@ -287,12 +335,18 @@ export async function startVad(h: VadHandlers): Promise<Vad> {
       floor = Math.max(floor, 0.0015)
     }
 
-    threshold = floor * TRIGGER_OVER_FLOOR * (guard ? GUARD_BOOST : 1)
-    const release = threshold * RELEASE_RATIO
     const now = performance.now()
+    if (bed > 0) {
+      if (smoothEnergy >= bed * 0.5) bedQuietSince = 0
+      else if (bedQuietSince === 0) bedQuietSince = now
+      else if (now - bedQuietSince > BED_RESET_MS) bed = bedQuietSince = 0
+    }
+    threshold = Math.max(floor * TRIGGER_OVER_FLOOR, bed * BED_TRIGGER) * (guard ? GUARD_BOOST : 1)
+    const release = Math.max(threshold * RELEASE_RATIO, bed * BED_RELEASE)
 
     if (!speaking) {
       if (smoothEnergy > threshold) {
+        segPeak = Math.max(segPeak, smoothEnergy)
         if (armedAt === 0) {
           // Onset: start recording immediately so the first phoneme is captured,
           // before we have even confirmed this is speech. If it turns out to be
@@ -312,12 +366,18 @@ export async function startVad(h: VadHandlers): Promise<Vad> {
         discardRecorder()
       }
     } else {
-      if (smoothEnergy > release) lastLoud = now
+      // Only the loud frames: the quiet that closes a segment is not its level.
+      segPeak = Math.max(segPeak, smoothEnergy)
+      if (smoothEnergy > release) {
+        lastLoud = now
+        energies.push(smoothEnergy)
+      }
       const quietFor = now - lastLoud
       const runFor = now - speechStartedAt
-      if (quietFor >= SILENCE_MS || runFor >= MAX_MS) {
+      const soft = runFor >= SOFT_MS
+      if (runFor >= MAX_MS || quietFor >= (soft ? SOFT_SILENCE_MS : SILENCE_MS)) {
         armedAt = 0
-        endSegment()
+        endSegment(undefined, runFor >= MAX_MS ? 'hard-cap' : soft && quietFor < SILENCE_MS ? 'soft-cap' : 'silence')
       }
     }
   }
@@ -326,7 +386,15 @@ export async function startVad(h: VadHandlers): Promise<Vad> {
   tick()
 
   return {
-    stop: halt,
+    stop: () => {
+      bed = bedQuietSince = 0
+      halt()
+    },
+    noteBackground: (level) => {
+      if (!(level > 0)) return
+      bed = Math.max(bed, Math.min(level, BED_MAX))
+      bedQuietSince = 0
+    },
     setGuard: (on) => {
       guard = on
     },
@@ -334,7 +402,7 @@ export async function startVad(h: VadHandlers): Promise<Vad> {
     cut: (tag) => {
       if (speaking) {
         armedAt = 0
-        endSegment(tag)
+        endSegment(tag, 'cut')
         return true
       }
       if (armedAt !== 0) {
@@ -349,6 +417,9 @@ export async function startVad(h: VadHandlers): Promise<Vad> {
       threshold,
       speaking,
       quietMs: lastLoud ? performance.now() - lastLoud : Infinity,
+      bed,
+      speakingMs: speaking ? performance.now() - speechStartedAt : 0,
+      segPeak,
     }),
   }
 }

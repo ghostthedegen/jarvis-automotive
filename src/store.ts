@@ -252,13 +252,15 @@ function saveVoiceSettings(s: EndpointSettings) {
  * How long the mic stays open for a follow-up after an answer, before he drops
  * back to standby. Persisted for the same reason the voice settings are.
  */
-export const FOLLOW_UP_CHOICES = [10000, 20000, 30000, 60000] as const
+/** 0 is Off: after an answer he waits for "Hey JARVIS", Space or the microphone button. */
+export const FOLLOW_UP_CHOICES = [10000, 20000, 30000, 60000, 0] as const
 const FOLLOW_UP_KEY = 'jarvis.followUpMs'
 
 function loadFollowUp(): number {
   try {
-    const n = Number(globalThis.localStorage?.getItem(FOLLOW_UP_KEY))
-    return (FOLLOW_UP_CHOICES as readonly number[]).includes(n) ? n : FOLLOW_UP_CHOICES[0]
+    const raw = globalThis.localStorage?.getItem(FOLLOW_UP_KEY)
+    const n = Number(raw)
+    return raw !== null && raw !== undefined && (FOLLOW_UP_CHOICES as readonly number[]).includes(n) ? n : FOLLOW_UP_CHOICES[0]
   } catch {
     return FOLLOW_UP_CHOICES[0]
   }

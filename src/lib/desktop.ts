@@ -37,6 +37,7 @@ export type DesktopApi = {
   }
   alwaysReady?: {
     onWake: (fn: () => void) => () => void
+    onListener?: (fn: (listening: boolean) => void) => () => void
     /** This page's voice loop holds the microphone (true) or released it. Older builds lack it. */
     voiceActive?: (on: boolean) => void
     /** About to open the microphone: resolves once the background listener has let go. */
