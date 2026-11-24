@@ -45,3 +45,10 @@ export async function trayStandbyAvailable(d: DesktopApi | null | undefined, use
     return false
   }
 }
+
+/** After a failed handover the page retries the trial this long later, while it stays dormant... */
+export const HANDOVER_RETRY_MS = 30_000
+/** ...at most this many times per dormant stay. */
+export const HANDOVER_RETRIES = 3
+/** A retry that finds speech or loading in progress looks again after this. */
+export const HANDOVER_RETRY_BUSY_MS = 5_000

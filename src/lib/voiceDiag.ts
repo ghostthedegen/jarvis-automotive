@@ -53,7 +53,15 @@ export function recLine(r: RecDiag): string {
 /** A recording this long, or one cut at a cap, is sustained sound rather than a word. */
 const LONG_CAPTURE_MS = 6000
 /** A level this loud at the 90th percentile is foreground speech, never background. */
-const NEVER_BACKGROUND_P90 = 0.25
+/**
+ * Real-microphone numbers (round-2 build): television-held recordings closed at a
+ * cap with p90 0.017-0.052, steady (p90 about 1.3-2x the median). The owner's own
+ * speech ran p90 0.076-0.258, and a silence-closed 9 s try at waking read median
+ * 0.097 p90 0.138. So: ceiling 0.08 (the detector's own bed cap), steadiness
+ * p90 <= 2.5x median, and only a recording sustained sound held open to a cap.
+ */
+const NEVER_BACKGROUND_P90 = 0.08
+const STEADY_P90_OVER_MEDIAN = 2.5
 /** After a wake, Space or the microphone button, nothing is learned for this long. */
 export const DELIBERATE_QUIET_MS = 20000
 
@@ -68,6 +76,7 @@ export type LearnCase = {
   captureMs: number
   closeReason: CloseReason | 'unknown'
   p90?: number
+  median?: number
   /** A wake phrase was found in it, or it may hold one that was not searched. */
   wakeSeen: boolean
   /** Milliseconds since the mode was last 'command' (a wake, Space or the microphone). */
@@ -88,7 +97,10 @@ export function mayLearnBackground(c: LearnCase): { learn: boolean; why: string 
   if (c.captureMs < LONG_CAPTURE_MS && c.closeReason !== 'soft-cap' && c.closeReason !== 'hard-cap') return no('short')
   if (c.wakeSeen) return no('wake-seen')
   if (c.sinceDeliberateMs < DELIBERATE_QUIET_MS) return no('deliberate')
-  if (c.p90 !== undefined && c.p90 >= NEVER_BACKGROUND_P90) return no('level')
+  if (c.closeReason !== 'soft-cap' && c.closeReason !== 'hard-cap') return no('not-held')
+  if (c.p90 === undefined || c.median === undefined) return no('no-stats')
+  if (c.p90 >= NEVER_BACKGROUND_P90) return no('level')
+  if (c.p90 > STEADY_P90_OVER_MEDIAN * c.median) return no('bursty')
   if (c.mode === 'command' && !(c.window === 'follow-up' && c.rejectedByGate)) return no('deliberate')
   return { learn: true, why: 'yes' }
 }
