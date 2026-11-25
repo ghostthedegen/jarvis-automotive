@@ -1,0 +1,92 @@
+<!doctype html>
+<!-- THROWAWAY SPIKE (not loaded by index.html, not shipped). Proves the raw postMessage handshakes and the sandbox tokens in Chrome.
+     Served from 127.0.0.1 so the Referer is an http origin. Events are written to #log and POSTed to /log on the spike's own server. -->
+<meta charset="utf-8"><title>embed spike</title>
+<body style="background:#fff;font:12px monospace"><pre id="log"></pre><div id="frames"></div>
+<script>
+const SANDBOX = 'allow-scripts allow-same-origin allow-presentation';
+const T0 = performance.now();
+const logEl = document.getElementById('log');
+const q = new URLSearchParams(location.search);
+function log(tag, what) {
+  const line = `${Math.round(performance.now() - T0)}ms ${tag} ${typeof what === 'string' ? what : JSON.stringify(what)}`;
+  logEl.textContent += line + '\n';
+  fetch('/log', { method: 'POST', body: line }).catch(() => {});
+}
+const CASES = {
+  'yt-ok': { kind: 'yt', id: 'dQw4w9WgXcQ' },
+  'yt-bad': { kind: 'yt', id: 'aaaaaaaaaaa' },
+  'yt-removed': { kind: 'yt', id: 'QH2-TGUlwu4' },
+  'tt-ok': { kind: 'tt', id: '6718335390845095173' },
+  'tt-bad': { kind: 'tt', id: '1111111111111111111' },
+  'yt-zoo': { kind: 'yt', id: 'jNQXAC9IVRw' },
+  'yt-zoo-www': { kind: 'yt', id: 'jNQXAC9IVRw', host: 'https://www.youtube.com' },
+  'yt-zoo-nosb': { kind: 'yt', id: 'jNQXAC9IVRw', nosb: true },
+  'yt-zoo-noorigin': { kind: 'yt', id: 'jNQXAC9IVRw', noorigin: true },
+  'yt-zoo-nopol': { kind: 'yt', id: 'jNQXAC9IVRw', nopol: true },
+  'tt-ok-auto': { kind: 'tt', id: '6718335390845095173', auto: true },
+  'tt-ok-nosb': { kind: 'tt', id: '6718335390845095173', nosb: true },
+  'ig-nosb': { kind: 'ig', id: 'DEqUnhhzuyt', nosb: true },
+  'fb-nosb': { kind: 'fb', id: '10153231379946729', nosb: true },
+  'fb-reel': { kind: 'fb', id: '1234567890', reel: true },
+  'ig': { kind: 'ig', id: 'DEqUnhhzuyt' },
+  'fb': { kind: 'fb', id: '10153231379946729' },
+};
+const frames = {};
+function make(name, c) {
+  const f = document.createElement('iframe');
+  if (!c.nosb) f.setAttribute('sandbox', SANDBOX);
+  if (!c.nopol) f.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin');
+  f.setAttribute('loading', 'eager');
+  f.width = 340; f.height = 300; f.style.border = '1px solid #888';
+  f.title = name;
+  const org = location.origin;
+  if (c.kind === 'yt') {
+    f.setAttribute('allow', 'autoplay; fullscreen; encrypted-media');
+    c.origin = c.host || 'https://www.youtube-nocookie.com';
+    f.src = `${c.origin}/embed/${c.id}?enablejsapi=1${c.noorigin ? '' : `&origin=${encodeURIComponent(org)}`}&playsinline=1&controls=1&rel=0`;
+  } else if (c.kind === 'tt') {
+    f.setAttribute('allow', 'autoplay; fullscreen');
+    f.src = `https://www.tiktok.com/player/v1/${c.id}?controls=1&autoplay=${c.auto ? 1 : 0}&rel=0&description=0&music_info=0`;
+    c.origin = 'https://www.tiktok.com';
+  } else if (c.kind === 'ig') {
+    f.setAttribute('allow', 'fullscreen');
+    f.src = `https://www.instagram.com/reel/${c.id}/embed/`;
+  } else {
+    f.setAttribute('allow', 'fullscreen; autoplay');
+    f.src = `https://www.facebook.com/plugins/video.php?href=${encodeURIComponent(c.reel ? 'https://www.facebook.com/reel/' + c.id : 'https://www.facebook.com/facebook/videos/' + c.id + '/')}&show_text=false&width=320`;
+  }
+  f.addEventListener('load', () => { log(name, 'iframe load'); c.loaded = true; if (c.kind === 'yt') handshake(name, c, f); });
+  f.addEventListener('error', () => log(name, 'iframe error'));
+  frames[name] = { f, c };
+  document.getElementById('frames').appendChild(f);
+}
+function handshake(name, c, f) {
+  let n = 0;
+  const t = setInterval(() => {
+    if (c.ready || ++n > 40) { clearInterval(t); return; }
+    f.contentWindow.postMessage(JSON.stringify({ event: 'listening', id: name, channel: 'widget' }), c.origin);
+  }, 250);
+}
+addEventListener('message', (e) => {
+  for (const [name, { f, c }] of Object.entries(frames)) {
+    if (e.source !== f.contentWindow) continue;
+    let d = e.data;
+    if (typeof d === 'string') { try { d = JSON.parse(d); } catch { /* keep text */ } }
+    const short = JSON.stringify(d).slice(0, 220);
+    log(name, `msg origin=${e.origin} ${short}`);
+    if (c.kind === 'yt' && d && d.event === 'onReady') { c.ready = true; send(name, 'playVideo'); }
+    if (c.kind === 'yt' && d && d.event === 'initialDelivery') c.ready = c.ready || false;
+  }
+});
+function send(name, func) {
+  const { f, c } = frames[name];
+  f.contentWindow.postMessage(JSON.stringify({ event: 'command', func, args: [], id: name, channel: 'widget' }), c.origin);
+  log(name, `sent ${func}`);
+}
+const names = (q.get('c') || Object.keys(CASES).join(',')).split(',');
+log('page', `origin=${location.origin} cases=${names.join(',')} ua=${navigator.userAgent}`);
+names.forEach((n, i) => setTimeout(() => make(n, CASES[n]), i * 50));
+setTimeout(() => { for (const n of names) if (frames[n] && frames[n].c.kind === 'yt' && frames[n].c.ready) send(n, 'pauseVideo'); }, 12000);
+setTimeout(() => log('page', 'DONE'), +(q.get('end') || 25000));
+</script>

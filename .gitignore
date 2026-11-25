@@ -1,0 +1,6 @@
+# Generated check output and local tooling state
+.check-out/
+node_modules/
+__pycache__/
+*.log
+.env*

@@ -1,0 +1,12 @@
+/* Reduced motion: the same order and end states, fades only. Frozen snapshots: nothing may move. */
+#ro-root[data-motion="reduce"] .rw { transform: none; transition: --pp 120ms linear calc(60ms + var(--i, 0) * 40ms), --mn 120ms linear, --dm 120ms linear, left 0s, top 0s, width 0s, height 0s; }
+#ro-root[data-motion="reduce"][data-open="0"] .rw { transition: --pp 120ms linear calc((8 - var(--i, 0)) * 20ms), --mn 120ms linear, --dm 120ms linear; }
+#ro-root[data-motion="reduce"] .rw[data-s="closed"], #ro-root[data-motion="reduce"] .rw[data-s="min"] { transform: none; }
+#ro-root[data-motion="reduce"] #rw-scrim { transition: opacity 120ms linear; }
+#ro-root[data-motion="reduce"] .rw-flurry { display: none; }
+#rw-scrim { transition: opacity 300ms var(--e-out); }
+#ro-root[data-open="0"] #rw-scrim { transition: opacity 260ms var(--e-io) 200ms; }
+#rw-bar { transition: opacity 200ms var(--e-out) 1500ms; }
+#ro-root[data-open="0"] #rw-bar { transition: opacity 150ms var(--e-io); }
+.ghost { transition: --fl 380ms var(--e-out); }
+.no-anim *, .no-anim *::before, .no-anim *::after { transition: none !important; animation: none !important; }

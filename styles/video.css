@@ -1,0 +1,50 @@
+/* Video window: our own control bar around a native video that has no controls attribute. */
+.vd { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 6px; }
+.vd-stage { flex: 1; min-height: 0; position: relative; overflow: hidden; border-radius: 2px; background: #02070d; }
+.vd-v { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; background: #02070d; }
+.vd-stage > .ph { position: absolute; inset: 0; }
+.vd-cap { position: absolute; left: 8%; right: 8%; bottom: 8%; text-align: center; font-size: calc(var(--fs) + 1px); line-height: 1.3; color: #fff; text-shadow: 0 1px 3px #000, 0 0 2px #000; pointer-events: none; }
+.vd-cap[hidden] { display: none; }
+.vd-big { position: absolute; left: 50%; top: 50%; width: 56px; height: 56px; margin: -28px 0 0 -28px; padding: 0; display: grid; place-items: center; cursor: pointer; color: #fff; background: rgba(2, 8, 16, .55); border: 2px solid #4fe0ff; border-radius: 50%; }
+.vd-big[hidden] { display: none; }
+:root[data-tier="md"] .vd-big { width: 44px; height: 44px; margin: -22px 0 0 -22px; } :root[data-tier="sm"] .vd-big { width: 38px; height: 38px; margin: -19px 0 0 -19px; }
+.vd-i { width: 18px; height: 18px; } .big-i { width: 24px; height: 24px; }
+.vd-bar { flex: none; height: 28px; display: flex; align-items: center; gap: 8px; color: #dcecff; }
+:root[data-tier="xl"] .vd-bar { height: 34px; }
+.vd-b { flex: none; width: 26px; height: 26px; padding: 0; display: grid; place-items: center; cursor: pointer; background: transparent; border: 0; border-radius: 3px; color: #dcecff; font: 700 10px/1 var(--font-mono); }
+.vd-b:hover { background: rgba(60, 198, 255, .16); } .vd-b[aria-pressed="false"].vd-cc { opacity: .5; }
+.vd-sp { width: 30px; }
+.vd-time { flex: none; font-size: 10.5px; white-space: nowrap; }
+.vd-scrub { position: relative; flex: 1; min-width: 20px; height: 16px; cursor: pointer; }
+.vd-track, .vd-fill { position: absolute; left: 0; top: 7px; height: 3px; border-radius: 2px; }
+.vd-track { right: 0; background: rgba(220, 236, 255, .28); } .vd-fill { width: var(--w, 0%); background: #4fe0ff; }
+.vd-fill::after { content: ""; position: absolute; right: -4px; top: -2.5px; width: 8px; height: 8px; border-radius: 50%; background: #4fe0ff; }
+.vd-src { flex: none; margin: 0; font-size: 9.5px; letter-spacing: .06em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rw[data-mode="full"] .vd-b, .rw[data-mode="full"] .vd-time { }
+:root:not([data-tier="xl"]) .vd-bar { gap: 4px; } :root:not([data-tier="xl"]) .vd-b { width: 24px; } :root:not([data-tier="xl"]) .vd-sp { width: 28px; } :root:not([data-tier="xl"]) .vd-time { font-size: 10px; }
+
+/* Platform video panel: a text card, JARVIS buttons and a status line around one isolated player frame. Everything of ours sits outside the player. */
+.vd-player-meta { flex: none; margin: 0; font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vd-player-meta[hidden] { display: none; }
+.vd-embed .vd-stage { flex: 1; min-height: 0; background: #02070d; border: 1px solid rgba(110, 196, 255, .22); }
+.vd-frame { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: #000; color-scheme: normal; }
+.vd-embed[data-platform="tiktok"] .vd-frame, .vd-embed[data-platform="instagram"] .vd-frame { width: min(100%, max(200px, 56.25%)); left: 50%; right: auto; transform: translateX(-50%); }
+.vd-card { position: absolute; inset: 0; box-sizing: border-box; padding: 8px 10px; display: flex; flex-direction: column; gap: 3px; min-width: 0; overflow: hidden; }
+.vd-card[hidden] { display: none; }
+.vd-ch { display: flex; align-items: center; gap: 6px; min-width: 0; color: #4fe0ff; }
+.vd-gl { flex: none; width: 16px; height: 16px; }
+.vd-kick { margin: 0; flex: 1; min-width: 0; font-size: 10px; letter-spacing: .1em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vd-ct { flex: 1 1 0; min-height: 0; line-height: 1.25; color: #e9f3ff; }
+.vd-ch, .vd-by, .vd-note { flex: none; }
+.vd-by, .vd-note { margin: 0; font-size: 9.5px; letter-spacing: .05em; }
+.vd-embed[data-vs="error"] .vd-kick { color: var(--amber); }
+.vd-t { flex: none; height: 24px; padding: 0 8px; box-sizing: border-box; cursor: pointer; background: transparent; color: var(--text); border: 1px solid rgba(99, 214, 255, .45); border-radius: 3px; font-size: 10px; letter-spacing: .08em; white-space: nowrap; }
+.vd-t:hover:not(:disabled) { background: rgba(60, 198, 255, .16); border-color: #4fe0ff; }
+.vd-t:disabled { opacity: .55; cursor: default; }
+.vd-t[hidden] { display: none; }
+.vd-t:focus-visible, .vd-embed .vd-b:focus-visible { outline: 1.5px solid #4fe0ff; outline-offset: 2px; }
+.vd-embed .vd-bar { gap: 6px; }
+.vd-embed .vd-bar .vd-b { margin-left: auto; }
+.vd-st { flex: none; margin: 0; font-size: 9.5px; letter-spacing: .06em; }
+:root[data-tier="sm"] .vd-t { padding: 0 6px; font-size: 9.5px; letter-spacing: .04em; }
+:root:not([data-tier="xl"]) .vd-card { padding: 6px 8px; gap: 2px; } :root:not([data-tier="xl"]) .vd-by { display: none; }

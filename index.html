@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en" data-tier="xl" data-motion="full">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- CSP: nothing leaves this origin except the player frames of four exact platform hosts, created only after the owner clicks PLAY or LOAD PLAYER. connect-src 'self' exists only for the ?check=1 same-origin POST to /upload. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; font-src 'self'; connect-src 'self'; frame-src https://www.youtube-nocookie.com https://www.tiktok.com https://www.instagram.com https://www.facebook.com; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>JARVIS Floating Research Panels Prototype</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="styles/tokens.css">
+<link rel="stylesheet" href="styles/mock.css">
+<link rel="stylesheet" href="styles/windows.css">
+<link rel="stylesheet" href="styles/preview.css">
+<link rel="stylesheet" href="styles/video.css">
+<link rel="stylesheet" href="styles/float.css">
+<script src="src/probe.js"></script>
+<script type="module" src="src/main.js"></script>
+</head>
+<body>
+<div id="mock"><div id="mock-base"></div><div id="mock-cards"></div></div>
+<div id="ro-root" role="presentation" hidden></div>
+<pre id="debug" hidden></pre>
+<pre id="check-result" hidden></pre>
+</body>
+</html>

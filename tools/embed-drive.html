@@ -1,0 +1,28 @@
+<!doctype html>
+<!-- THROWAWAY DRIVER (not shipped, not loaded by index.html): loads the prototype in a same-origin iframe, clicks PLAY / LOAD PLAYER like the owner would,
+     and logs the visible status line over time to /log on the spike's own local server. -->
+<meta charset="utf-8"><title>embed drive</title>
+<body style="margin:0;background:#111"><iframe id="app" style="width:1500px;height:860px;border:0"></iframe>
+<script>
+const q = new URLSearchParams(location.search);
+const data = q.get('data');
+const T0 = performance.now();
+const log = (m) => fetch('/log', { method: 'POST', body: `${Math.round(performance.now() - T0)}ms ${data} ${m}` }).catch(() => {});
+const app = document.getElementById('app'); if (q.get('w')) { app.style.width = q.get('w') + 'px'; app.style.height = (q.get('h') || 700) + 'px'; }
+app.src = `/index.html?live=1&state=video&data=${data}`;
+const snap = () => {
+  const d = app.contentDocument;
+  const e = d.querySelector('.vd-embed');
+  if (!e) return 'no embed panel';
+  const f = d.querySelector('iframe');
+  const note = d.querySelector('.vd-note');
+  const btns = [...e.querySelectorAll('button')].filter((b) => !b.hidden).map((b) => b.textContent).join('|');
+  return `vs=${e.dataset.vs} frame=${f ? 'yes' : 'no'} status="${e.querySelector('.vd-st').textContent}" note="${note && !note.closest('[hidden]') ? note.textContent : ''}" btns=${btns}`;
+};
+app.addEventListener('load', () => {
+  setTimeout(() => { log('before: ' + snap()); const p = app.contentDocument.querySelector('.vd-embed [data-act="vd-load"]'); if (p) p.click(); log('clicked'); }, 2500);
+  for (let t = 3000; t <= +(q.get('end') || 16000); t += 1500) setTimeout(() => log('t+: ' + snap()), t);
+  setTimeout(() => { const s = app.contentDocument.querySelector('.vd-embed [data-act="vd-stop"], .vd-embed [data-act="vd-pause"]'); if (q.get('stop')) { app.contentDocument.querySelector('[data-act="p-close"][data-id="video"]').click(); log('closed panel: ' + snap() + ' iframes=' + app.contentDocument.querySelectorAll('iframe').length); } }, +(q.get('end') || 16000) + 500);
+  setTimeout(() => log('DONE'), +(q.get('end') || 16000) + 1500);
+});
+</script>

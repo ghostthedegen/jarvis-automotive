@@ -1,0 +1,104 @@
+/* The floating research panels and the tab strip. One fixed root above the mock; no dimming layer, no grid.
+   z-index: panels 1010..1025 (by recency), strip 1030. Geometry comes from src/panels.js (inline left/top/width/height).
+   Plain transitions only: no registered custom properties, so every value inherits and paints the same in frozen and live states. */
+#ro-root { position: fixed; inset: 0; z-index: 1000; pointer-events: none; }
+#ro-root[hidden] { display: none; }
+#fp-layer { position: absolute; inset: 0; pointer-events: none; }
+
+.fp { position: absolute; z-index: 1010; pointer-events: auto; box-sizing: border-box; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; resize: none;
+  border: 1px solid var(--w-line); border-radius: 6px; background: #06121f; box-shadow: 0 0 10px rgba(79, 224, 255, .14), 0 10px 26px rgba(0, 6, 16, .55); color: var(--text); font-size: var(--fs); line-height: 1.4;
+  opacity: 1; transform: none; touch-action: none;
+  transition: opacity 250ms var(--e-out), transform 250ms var(--e-out), left 280ms var(--e-io), top 280ms var(--e-io), width 280ms var(--e-io), height 280ms var(--e-io), border-color 160ms linear; }
+/* Appear: hidden, minimised and closed panels share one start state (transparent, 8px low, 96%). Moving to any shown state runs the 250ms
+   ease-out transition above (no overshoot, no brightness change). Leaving (minimise, close) is a 140ms opacity fade; the start state
+   is only restored after the fade, and the panel is hidden afterwards. Nothing else changes opacity or transform, so a re-render cannot replay it. */
+.fp[data-s="hidden"] { opacity: 0; transform: translateY(8px) scale(.96); visibility: hidden; }
+.fp[data-s="min"], .fp[data-s="closed"] { opacity: 0; transform: translateY(8px) scale(.96); visibility: hidden; transition: opacity 140ms var(--e-out), transform 0s linear 140ms, visibility 0s linear 140ms; }
+.fp[data-dim] { opacity: .55; }
+.fp[data-s="expanded"] { border-color: #4fe0ff; box-shadow: 0 0 14px rgba(79, 224, 255, .3), 0 14px 34px rgba(0, 6, 16, .6); }
+.fp[data-dragging] { transition: opacity 250ms var(--e-out), transform 250ms var(--e-out); cursor: grabbing; box-shadow: 0 0 14px rgba(79, 224, 255, .3), 0 14px 34px rgba(0, 6, 16, .6); }
+#ro-root[data-still] .fp { transition: opacity 250ms var(--e-out), transform 250ms var(--e-out); }
+/* CLOSE ALL: every panel fades out (opacity only) before the root is removed */
+#ro-root[data-closing] .fp, #ro-root[data-closing] .fp[data-dim], #ro-root[data-closing] .fp[data-dragging] { opacity: 0; transition: opacity 140ms var(--e-out); }
+.fp:focus-visible, #fp-strip :focus-visible { outline: 1.5px solid #4fe0ff; outline-offset: 2px; }
+
+.fp-head { flex: none; height: var(--tb); box-sizing: border-box; display: flex; align-items: center; gap: 8px; padding: 0 5px 0 10px; background: rgba(60, 198, 255, .10); border-bottom: 1px solid rgba(110, 196, 255, .35); cursor: grab; user-select: none; touch-action: none; }
+.fp[data-s="expanded"] .fp-head { cursor: default; }
+.fp-ico { flex: none; width: 14px; height: 14px; color: var(--w-title); }
+.fp-title { flex: 1; min-width: 0; margin: 0; font: 600 var(--fs-t)/1 var(--font-mono); text-transform: uppercase; letter-spacing: .12em; color: var(--w-title); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fp-meta { flex: none; max-width: 38%; font-size: 9.5px; letter-spacing: .06em; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fp-btns { flex: none; display: flex; gap: 2px; }
+.fp[data-s="expanded"] .wb-max .wg { width: 7px; height: 7px; margin: 2px 0 0 -2px; }
+.fp[data-s="expanded"] .wb-max .wg::after { content: ""; position: absolute; left: 2px; top: -3.5px; width: 7px; height: 7px; box-sizing: border-box; border: 1.5px solid currentColor; border-left: 0; border-bottom: 0; }
+.fp-body { flex: 1; min-height: 0; box-sizing: border-box; display: flex; flex-direction: column; gap: 8px; padding: var(--pad); overflow: hidden; cursor: pointer; }
+.fp[data-s="expanded"] .fp-body { cursor: default; }
+.fp[data-mode="full"] { --fs-h: 28px; --fs: 15px; }
+.fp[data-mode="full"] .fi-mark { margin-top: .6em; }
+.fp[data-mode="full"] .pv-title { font-size: 26px; } .fp[data-mode="full"] .pv-ex { font-size: 15px; }
+
+/* summary: lead text and two top findings with citation chips */
+.fp-lead { flex: none; font-size: calc(var(--fs) + 1px); line-height: 1.45; color: #e9f3ff; }
+.fp-lead[data-fit] { flex: 0 1 auto; }
+.fp-finds { flex: none; margin-top: 0; display: flex; flex-direction: column; gap: 6px; padding-top: 6px; border-top: 1px solid rgba(110, 196, 255, .22); }
+.fp-find { display: flex; gap: 8px; min-width: 0; }
+.fp-find .fi-mark { margin-top: .72em; }
+.fp-ft { flex: 1 1 0; color: #dcecff; font-size: var(--fs); line-height: 1.35; }
+.cchip { flex: none; align-self: flex-start; display: inline-block; margin-left: 0; padding: 0 4px; border: 1px solid rgba(99, 214, 255, .5); border-radius: 3px; color: #63d6ff; font-size: 10px; line-height: 1.25; vertical-align: 1px; }
+.fp-split { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 18px; }
+.fp-col { min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 8px; }
+.fp-rec { flex: none; display: flex; flex-direction: column; gap: 3px; padding-top: 8px; border-top: 1px solid rgba(110, 196, 255, .22); font-size: 11px; color: #dcecff; }
+
+/* article: our own drawing of the page, structured data only */
+.pv-mini .pv-page { gap: 4px; }
+.pv-mini .pv-mast { gap: 8px; }
+.pv-mini .pv-brand { font-size: 1.15em; overflow: hidden; text-overflow: ellipsis; }
+.pv-mini .pv-mast .pv-meta { flex: 1; min-width: 0; text-align: right; font-size: 9.5px; }
+.pv-mini .pv-title { font-size: calc(var(--fs) + 1px); }
+.pv-mini .pv-ex { font-size: calc(var(--fs) - .5px); line-height: 1.4; flex: none; }
+.pv-hl { border-left: 3px solid #1a8fc8; padding-left: 8px; background: rgba(26, 143, 200, .10); }
+
+/* video: the same element in the small and the large panel; the small one keeps play, time and the scrubber */
+.fp[data-mode="tile"] .vd-bar > :nth-child(n+4), .fp[data-mode="tile"] .vd-src, .fp[data-mode="tile"] .vd-cap { display: none; }
+.fp[data-mode="tile"] .vd-big { width: 40px; height: 40px; margin: -20px 0 0 -20px; }
+.fp[data-mode="tile"] .vd-bar, :root[data-tier="xl"] .fp[data-mode="tile"] .vd-bar { height: 26px; }
+.fp .vd-off { flex: 1; min-height: 0; display: grid; place-items: center; }
+.vd-off-t { color: #dcecff; font-size: calc(var(--fs) + 1px); text-align: center; overflow-wrap: anywhere; }
+
+/* conflicts */
+.cfs { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 8px; }
+.cf { display: flex; flex-direction: column; gap: 4px; min-height: 0; }
+.cf .chip { align-self: flex-start; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cf-n { color: #dcecff; }
+
+/* the tab strip */
+#fp-strip { position: fixed; z-index: 1030; left: var(--stage-l); right: var(--stage-l); bottom: 12px; height: 40px; margin: 0 auto; width: max-content; max-width: calc(100vw - 2 * var(--stage-l)); box-sizing: border-box;
+  pointer-events: auto; display: flex; align-items: center; gap: 8px; padding: 0 8px; border: 1px solid rgba(79, 224, 255, .4); border-radius: 6px; background: rgba(4, 12, 24, .94); box-shadow: 0 0 8px rgba(79, 224, 255, .12);
+  color: var(--text); font-size: 12px; opacity: 0; transition: opacity 200ms var(--e-out) var(--strip-delay, 0ms); }
+#ro-root[data-open="1"] #fp-strip { opacity: 1; }
+#ro-root[data-open="0"] #fp-strip { opacity: 0; transition: opacity 140ms var(--e-out); }
+.fp-chips { min-width: 0; display: flex; gap: 6px; }
+.fp-sep { flex: none; width: 1px; height: 18px; background: rgba(110, 196, 255, .3); }
+.fp-chip { flex: 0 1 auto; min-width: 0; height: 26px; padding: 0 10px; box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; background: transparent; color: #8ec9e6; border: 1px solid rgba(110, 196, 255, .35); border-radius: 3px; font: 600 10.5px/1 var(--font-mono); letter-spacing: .08em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fp-chip[data-state="on"] { background: rgba(60, 198, 255, .20); border-color: #4fe0ff; color: #fff; }
+.fp-chip[data-state="dim"] { color: var(--dim); border-color: rgba(110, 196, 255, .22); background: rgba(60, 198, 255, .05); }
+.fp-chip:hover { background: rgba(60, 198, 255, .16); }
+.fp-close { flex: none; color: var(--amber); border-color: rgba(255, 181, 71, .5); }
+:root[data-tier="sm"] #fp-strip { gap: 6px; padding: 0 6px; } :root[data-tier="sm"] .fp-chip { padding: 0 7px; font-size: 10px; letter-spacing: .05em; } :root[data-tier="sm"] .fp-chips { gap: 4px; }
+
+/* reduced motion: fades only, nothing travels */
+#ro-root[data-motion="reduce"] .fp { transform: none; transition: opacity 120ms linear; }
+#ro-root[data-motion="reduce"] .fp[data-s="min"], #ro-root[data-motion="reduce"] .fp[data-s="closed"] { transition: opacity 90ms linear, visibility 0s linear 90ms; }
+#ro-root[data-motion="reduce"][data-closing] .fp { transition: opacity 90ms linear; }
+#ro-root[data-motion="reduce"] #fp-strip { transition: opacity 120ms linear var(--strip-delay, 0ms); }
+#ro-root[data-motion="reduce"][data-open="0"] #fp-strip { transition: opacity 90ms linear; }
+.no-anim *, .no-anim *::before, .no-anim *::after { transition: none !important; animation: none !important; }
+
+.fp[data-panel="summary"][data-mode="full"] .fis { flex: 0 1 auto; grid-auto-rows: auto; align-content: start; }
+.fp[data-panel="summary"][data-mode="full"] .fi { flex: none; }
+
+/* Compact previews reserve whole text lines on short viewports. */
+.fp[data-mode="tile"] .fp-body { gap: 4px; }
+.fp[data-mode="tile"] .fp-finds { gap: 3px; padding-top: 3px; }
+.pv-mini .pv-page { padding: 5px 8px; gap: 2px; }
+.pv-mini .pv-hero { min-height: 20px; }
+.pv-mini .pv-ex { line-height: 1.25; }

@@ -1,0 +1,20 @@
+/* The article preview: a light page drawn by our own components. No links, no scrollbar; the indicator on the right is decoration. */
+.pv { flex: 1; min-height: 0; position: relative; display: flex; background: #f4f7fa; color: #10202e; border-radius: 2px; overflow: hidden; }
+.pv-page { flex: 1; min-width: 0; min-height: 0; box-sizing: border-box; padding: 8px 14px 8px 10px; display: flex; flex-direction: column; gap: 5px; font-family: var(--font-body); }
+.pv-mast { flex: none; display: flex; align-items: center; gap: 10px; }
+.pv-brand { font: 800 1.35em/1 var(--font-body); letter-spacing: -.01em; color: #0a2a4a; white-space: nowrap; }
+.pv-nav { flex: 1; min-width: 0; height: 1.5em; display: flex; flex-wrap: wrap; align-content: flex-start; gap: 0 10px; justify-content: flex-end; overflow: hidden; font-size: max(9.5px, .78em); color: #10202e; white-space: nowrap; }
+.pv-ni { display: inline-flex; align-items: center; gap: 2px; } .pv-chev { width: 8px; height: 8px; } .pv-search { flex: none; width: 13px; height: 13px; color: #10202e; }
+.pv-rule { flex: none; height: 1px; background: #cfd9e3; }
+.pv-col { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 5px; }
+.pv-crumb { flex: none; margin: 0; font-size: 9.5px; color: #4d5f70; white-space: nowrap; overflow: hidden; }
+.pv-sep { margin: 0 5px; } .pv-c0 { color: #1a4a78; }
+.pv-title { flex: none; font: 800 calc(var(--fs) + 4px)/1.2 var(--font-body); color: #0b1a28; }
+.pv-meta { flex: none; margin: 0; font-size: 9.5px; color: #4d5f70; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pv-hero { flex: 1 1 0; min-height: 30px; max-height: 42%; overflow: hidden; border-radius: 2px; }
+.pv-hero .hero-img { height: 100%; } .pv-hero .ph { background: #dbe6f0; } .pv-hero .ph span { color: #4d5f70; }
+.pv-h { flex: none; margin: 2px 0 0; font: 800 calc(var(--fs) + 1px)/1.2 var(--font-body); color: #0b1a28; }
+.pv-ex { font-size: var(--fs); line-height: 1.45; color: #10202e; }
+.pv-sb { position: absolute; right: 3px; top: 6px; bottom: 6px; width: 4px; border-radius: 2px; background: rgba(16, 32, 46, .10); }
+.pv-thumb { position: absolute; left: 0; right: 0; top: var(--tp, 0%); height: var(--th, 50%); border-radius: 2px; background: rgba(16, 32, 46, .45); }
+.rw[data-mode="full"] .pv-title { font-size: 26px; } .rw[data-mode="full"] .pv-ex { font-size: 15px; }

@@ -1,0 +1,70 @@
+/* The static mock of the current JARVIS Home screen. Proportions come from the real plain.css at 1600x899. No animation. */
+html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--p-text); font-family: var(--font-body); }
+button { appearance: none; font: inherit; color: inherit; }
+#mock { position: fixed; inset: 0; overflow: hidden; background: var(--bg); }
+#mock-base { position: absolute; inset: 0; }
+#mock-cards { position: absolute; inset: 0; pointer-events: none; }
+#mock-cards > * { pointer-events: auto; }
+.m-ground { position: absolute; inset: 0; background: radial-gradient(circle at var(--core-x) var(--core-y), rgba(20, 70, 110, .18), transparent calc(var(--core-r) * 3.2)); }
+.m-glow { position: absolute; left: calc(var(--core-x) - var(--core-r) * 1.9); top: calc(var(--core-y) - var(--core-r) * 1.9); width: calc(var(--core-r) * 3.8); height: calc(var(--core-r) * 3.8);
+  background: radial-gradient(circle, rgba(99, 214, 255, .16), rgba(99, 214, 255, .05) 45%, transparent 70%); }
+.m-core { position: absolute; left: calc(var(--core-x) - var(--core-r)); top: calc(var(--core-y) - var(--core-r)); width: calc(var(--core-r) * 2); height: calc(var(--core-r) * 2); }
+.m-core .p1 { fill: rgba(190, 240, 255, .95); }
+.m-core .p2 { fill: rgba(99, 214, 255, .85); }
+.m-core .p3 { fill: rgba(60, 170, 230, .55); }
+.m-caption { position: absolute; left: 0; right: 0; top: calc(var(--core-y) + var(--core-r) + 12px); height: 20px; margin: 0; font-size: 14px; line-height: 20px; text-align: center; color: var(--p-dim); white-space: nowrap; }
+.m-answer { position: absolute; z-index: 20; left: 15.4vw; top: 26.7vh; width: 34.2vw; min-height: 23.6vh; box-sizing: border-box; padding: 16px 18px; display: flex; flex-direction: column; gap: 10px;
+  background: rgba(10, 15, 21, .72); border: 1px solid var(--p-line-2); border-radius: 14px; }
+.m-a-head { display: flex; align-items: center; justify-content: space-between; }
+.m-a-title { margin: 0; font-size: 15px; font-weight: 600; }
+.m-ibtn { width: 24px; height: 24px; padding: 0; display: grid; place-items: center; background: transparent; border: 0; color: var(--p-dim); cursor: pointer; }
+.m-ico { width: 16px; height: 16px; }
+.m-a-body { margin: 0; flex: 1; font-size: 14px; line-height: 1.5; color: var(--p-text); }
+.m-a-pills { display: flex; gap: 8px; }
+.m-pill { height: 34px; padding: 0 16px; background: transparent; border: 1px solid var(--p-line-2); border-radius: 18px; font-size: 13px; color: var(--p-dim); cursor: pointer; }
+.m-actions { position: absolute; z-index: 20; left: 72.8vw; top: 21.6vh; width: 11.7vw; display: flex; gap: 8px; }
+.m-actions .m-walk { flex: 1; white-space: nowrap; }
+.m-x { flex: none; width: 34px; height: 34px; padding: 0; background: transparent; border: 1px solid var(--p-line-2); border-radius: 10px; font-size: 18px; line-height: 1; color: var(--p-dim); cursor: pointer; }
+
+/* JARVIS's own research card (geometry from research.css): bottom-right, 360px, z-index 40 */
+.rs-floating { --rs-text: #dcecff; --rs-dim: #8199b4; --rs-faint: #6f87a3; --rs-line: rgba(84, 168, 255, .2); --rs-line-hot: rgba(110, 196, 255, .55); --rs-cyan: #3cc6ff; --rs-ok: #3fe07f;
+  position: fixed; z-index: 40; right: 18px; bottom: 18px; box-sizing: border-box; width: min(360px, calc(100vw - 36px)); padding: 14px 16px 12px; color: var(--rs-text); font-size: 13.5px; line-height: 1.45; letter-spacing: .01em;
+  background: linear-gradient(180deg, rgba(12, 30, 54, .82), rgba(4, 12, 24, .86)); border: 1px solid var(--rs-line); border-radius: 10px; box-shadow: 0 10px 40px rgba(0, 6, 16, .55); backdrop-filter: blur(10px);
+  transition: opacity 140ms ease; }
+.rs-floating[data-fading="1"] { opacity: 0; }
+.rs-card-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.rs-card-head h2 { margin: 0; font-size: 13.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rs-stage { flex: none; font-size: 11px; text-transform: uppercase; letter-spacing: .12em; color: var(--rs-cyan); }
+.rs-stage-ready { color: var(--rs-ok); }
+.rs-task { margin: 6px 0 8px; color: var(--rs-dim); }
+.rs-steps { display: flex; gap: 4px; margin: 0 0 10px; }
+.rs-step { flex: 1; padding-top: 6px; border-top: 2px solid var(--rs-faint); font-size: 10px; text-transform: uppercase; letter-spacing: .06em; color: var(--rs-faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rs-step.rs-done { border-top-color: rgba(60, 198, 255, .45); color: var(--rs-dim); }
+.rs-step.rs-now { border-top-color: var(--rs-cyan); color: var(--rs-text); }
+.rs-stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin: 0 0 10px; }
+.rs-stats div { min-width: 0; }
+.rs-stats dt { font-size: 10px; color: var(--rs-faint); text-transform: uppercase; letter-spacing: .06em; }
+.rs-stats dd { margin: 2px 0 0; font-size: 15px; font-variant-numeric: tabular-nums; }
+.rs-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.rs-btn { font-size: 12.5px; color: var(--rs-text); background: rgba(10, 28, 48, .7); border: 1px solid var(--rs-line); border-radius: 6px; padding: 6px 12px; cursor: pointer; }
+.rs-btn:hover { border-color: var(--rs-line-hot); }
+.rs-btn:focus-visible { outline: 2px solid var(--rs-cyan); outline-offset: 2px; }
+.rs-btn-primary { border-color: var(--rs-cyan); color: var(--rs-cyan); }
+.rs-btn-quiet { background: transparent; color: var(--rs-dim); }
+
+#debug { position: fixed; left: 8px; bottom: 8px; z-index: 2000; margin: 0; font: 10px var(--font-mono); color: var(--p-dim); }
+
+/* the nav dock of the concept (static): left 16, width 76, 30vh to 70vh */
+.m-dock { position: absolute; z-index: 10; left: 16px; width: 76px; top: 30vh; height: 40vh; box-sizing: border-box; padding: 8px 6px; display: flex; flex-direction: column; justify-content: space-between; border-radius: 14px; background: rgba(255, 255, 255, .028); border: 1px solid rgba(255, 255, 255, .075); }
+.m-dk { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; border-radius: 10px; color: var(--p-dim); }
+.m-dk.on { background: rgba(99, 214, 255, .10); color: var(--p-cyan); }
+.m-dk-i { width: 22px; height: 22px; }
+.m-dk-l { font-size: 11px; line-height: 1.1; }
+.m-dk-rule { flex: none; height: 1px; margin: 2px 10px; background: rgba(255, 255, 255, .13); }
+
+/* Edge-reveal dock (?dock=edge, the default): hidden and inert until the pointer reaches an edge or Tab is pressed, like the real Home. */
+.m-dock[data-edge] { opacity: 0; visibility: hidden; transform: translateX(-14px); transition: opacity 180ms var(--e-out), transform 180ms var(--e-out), visibility 0s linear 180ms; }
+.m-dock[data-edge][data-shown="1"] { opacity: 1; visibility: visible; transform: none; transition: opacity 180ms var(--e-out), transform 180ms var(--e-out), visibility 0s; }
+.m-dk:focus-visible { outline: 1.5px solid var(--p-cyan); outline-offset: -2px; }
+:root[data-motion="reduce"] .m-dock[data-edge] { transform: none; transition: opacity 120ms linear, visibility 0s linear 120ms; }
+:root[data-motion="reduce"] .m-dock[data-edge][data-shown="1"] { transition: opacity 120ms linear, visibility 0s; }

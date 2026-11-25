@@ -1,0 +1,37 @@
+/* The presentation layer: one fixed root above the mock. The scrim dims and blurs the mock (holes over the dock and the core),
+   windows are positioned in px from src/geometry.js, the bar sits at the bottom. z-index: scrim 1000, windows 1010, focus 1015, max 1020, bar 1030. */
+@property --bd { syntax: "<number>"; inherits: true; initial-value: 0; }
+@property --hd { syntax: "<number>"; inherits: true; initial-value: 0; }
+@property --fl { syntax: "<number>"; inherits: true; initial-value: 0; }
+@property --pp { syntax: "<number>"; inherits: true; initial-value: 0; }
+@property --mn { syntax: "<number>"; inherits: false; initial-value: 0; }
+@property --dm { syntax: "<number>"; inherits: true; initial-value: 0; }
+
+#ro-root { position: fixed; inset: 0; z-index: 1000; pointer-events: none; --bd: 0; --hd: 0; }
+#ro-root[hidden] { display: none; }
+#ro-root[data-open="1"] { --bd: 1; --hd: 1; }
+#rw-scrim { position: absolute; inset: 0; background: rgba(2, 6, 12, .34); backdrop-filter: blur(2.5px); opacity: var(--bd);
+  mask-image: radial-gradient(circle at var(--core-x) var(--core-y), transparent calc(var(--core-r) * 1.1), #000 calc(var(--core-r) * 2.4)); }
+@supports not (clip-path: path(evenodd, "M0 0")) { #rw-scrim { backdrop-filter: none; background: rgba(2, 6, 12, .30); } }
+#rw-stage { position: absolute; inset: 0; pointer-events: none; }
+
+.rw-flurry { position: absolute; inset: 0; z-index: 1012; pointer-events: none; }
+.rw-flurry[hidden] { display: none; }
+.ghost { position: absolute; left: calc(var(--cx) - 50px); top: calc(var(--cy) - 30px); width: 100px; height: 60px; box-sizing: border-box; border: 1px solid rgba(79, 224, 255, .8); border-radius: 3px;
+  opacity: calc(.7 * (1 - var(--fl))); transform: translate(calc(var(--fx) * var(--fl)), calc(var(--fy) * var(--fl))) scale(calc(.5 + var(--fl))); }
+
+#rw-bar { position: fixed; z-index: 1030; left: var(--stage-l); right: var(--stage-r); bottom: var(--bar-off); height: var(--bar-h); box-sizing: border-box; pointer-events: auto; display: flex; align-items: center; gap: 12px; padding: 0 10px;
+  border: 1px solid rgba(79, 224, 255, .4); border-radius: 4px; background: rgba(4, 12, 24, .94); box-shadow: 0 0 8px rgba(79, 224, 255, .12); opacity: var(--hd); color: var(--text); font-size: 12px; line-height: 15px; }
+.bar-tray { flex: none; display: flex; gap: 6px; max-width: 46%; overflow: hidden; }
+.bar-mid { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; }
+.bar-hint { font-size: 10.5px; letter-spacing: .1em; white-space: nowrap; }
+.bar-step { flex: none; font-size: 10.5px; letter-spacing: .1em; color: #4fe0ff; white-space: nowrap; }
+.bar-narr { flex: 1 1 0 !important; width: 0; min-width: 0; overflow: hidden; margin: 0; font-size: 12px; line-height: 15px; color: #dcecff; }
+.bar-walk, .bar-ctl { flex: none; display: flex; gap: 6px; }
+.bbtn, .chip-min { height: 26px; padding: 0 12px; box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; background: transparent; color: #4fe0ff; border: 1px solid rgba(110, 196, 255, .5); border-radius: 3px; font: 600 11px/1 var(--font-mono); letter-spacing: .1em; white-space: nowrap; }
+.bbtn.sq { width: 26px; padding: 0; font-size: 14px; }
+.bbtn.warn { color: var(--amber); border-color: rgba(255, 181, 71, .5); }
+.bbtn:disabled { opacity: .4; cursor: default; }
+.chip-min { max-width: 180px; overflow: hidden; text-overflow: ellipsis; font-size: 10.5px; background: rgba(60, 198, 255, .08); }
+.bbtn:hover:not(:disabled), .chip-min:hover { background: rgba(60, 198, 255, .14); }
+#rw-bar :focus-visible, .rw :focus-visible { outline: 1.5px solid #4fe0ff; outline-offset: 2px; }
