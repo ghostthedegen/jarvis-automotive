@@ -137,6 +137,31 @@ export function watchDenied(fn: (d: Denial) => void) {
   onDenied = fn
 }
 
+/**
+ * Research frames (bridge/research). Anything the bridge sends whose type starts
+ * with `research.` goes to this one handler, unparsed: src/lib/research checks
+ * its shape. `onOpen` runs when a socket opens, so a reloaded window can ask
+ * what is still running.
+ */
+let onResearch: ((frame: unknown) => void) | null = null
+let onResearchOpen: (() => void) | null = null
+export function watchResearch(fn: (frame: unknown) => void, onOpen?: () => void) {
+  onResearch = fn
+  onResearchOpen = onOpen ?? null
+}
+
+/** Send one frame on the bridge socket, dialling it first if need be. False when it could not be sent. */
+export async function sendFrame(frame: Record<string, unknown>): Promise<boolean> {
+  try {
+    const ws = await connect()
+    if (ws.readyState !== WebSocket.OPEN) return false
+    ws.send(JSON.stringify(frame))
+    return true
+  } catch {
+    return false
+  }
+}
+
 /** The id of the question being answered right now, or null between turns. */
 let liveAsk: string | null = null
 
@@ -326,6 +351,8 @@ function dispatch(ws: WebSocket) {
           tool: typeof msg.tool === 'string' ? msg.tool : '',
         })
       }
+    } else if (typeof msg.type === 'string' && msg.type.startsWith('research.')) {
+      onResearch?.(msg)
     } else if (msg.type === 'ui' && msg.op) {
       // A `ui` frame with no args is normal — reset and clear take none — so an
       // absent args object is an empty one, not a reason to drop the command.
@@ -380,6 +407,7 @@ function connect(): Promise<WebSocket> {
           settle(null)
           onConnection?.(everConnected ? 'reconnected' : 'open')
           everConnected = true
+          onResearchOpen?.()
         }
         ws.onerror = () => {
           /**

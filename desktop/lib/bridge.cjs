@@ -32,6 +32,8 @@
 
 const { spawn } = require('node:child_process')
 const http = require('node:http')
+const fs = require('node:fs')
+const path = require('node:path')
 
 const HEALTH_TIMEOUT_MS = 1500
 const START_TIMEOUT_MS = 90_000
@@ -60,8 +62,44 @@ function probe(url) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
+/**
+ * The Research Workspace is enable-able only for an isolated test profile,
+ * never for the installed or development profile. "Isolated" is exactly what
+ * main.cjs treats as one: --always-ready-test=<absolute dir> (without
+ * --self-test), or --self-test=<name> with --self-test-profile=<absolute dir>.
+ * Only the exact values `fake` and `1` pass; anything else is dropped. The
+ * flag is read from the app's own launch, so it reaches the bridge only when
+ * the app was started that way.
+ */
+const isAbs = (p) => /^(?:[A-Za-z]:[\\/]|\\\\|\/)/.test(p)
+function isolatedProfile(profile, appdata) {
+  if (!isAbs(profile) || !appdata || !isAbs(appdata)) return false
+  const win = /^[A-Za-z]:[\\/]|^\\\\/.test(profile) || /^[A-Za-z]:[\\/]|^\\\\/.test(appdata)
+  const paths = win ? path.win32 : path
+  const canonical = (p) => {
+    let resolved = paths.resolve(p)
+    try { resolved = fs.realpathSync(resolved) } catch { /* nonexistent test paths use lexical resolution */ }
+    return paths.resolve(resolved).replace(/[\\/]+$/, '').toLowerCase()
+  }
+  const overlaps = (a, b) => a === b || a.startsWith(b + paths.sep) || b.startsWith(a + paths.sep)
+  const candidate = canonical(profile)
+  return ['JARVIS', 'JARVIS-Dev'].every((name) => !overlaps(candidate, canonical(paths.join(appdata, name))))
+}
+function researchFlag(env = process.env, argv = process.argv) {
+  const arg = (name) => {
+    const hit = argv.find((a) => typeof a === 'string' && a.startsWith(`--${name}=`))
+    return hit ? hit.slice(name.length + 3) : ''
+  }
+  const selfTest = arg('self-test')
+  const profile = arg('self-test-profile')
+  const arDir = arg('always-ready-test')
+  const isolated = isolatedProfile(selfTest ? profile : arDir, env?.APPDATA)
+  const value = env?.JARVIS_RESEARCH
+  return isolated && (value === 'fake' || value === '1') ? value : ''
+}
+
 /** The wsl.exe argument list. Exported for the test. */
-function wslArgs(cfg) {
+function wslArgs(cfg, procEnv = process.env, argv = process.argv) {
   const port = new URL(cfg.url).port || '8787'
   const nodeDir = cfg.node.replace(/\/[^/]+$/, '')
   const env = [
@@ -72,12 +110,15 @@ function wslArgs(cfg) {
   ]
   if (cfg.clientKey) env.push(`JARVIS_CLIENT_KEY=${cfg.clientKey}`)
   if (cfg.writes) env.push('JARVIS_ALLOW_WRITES=1')
+  const research = researchFlag(procEnv, argv)
+  if (research) env.push(`JARVIS_RESEARCH=${research}`)
   return [
     ...(cfg.distro ? ['-d', cfg.distro] : []),
     '--cd',
     cfg.repo,
     '--exec',
     'env',
+    '-u', 'JARVIS_RESEARCH',
     ...env,
     cfg.node,
     'bridge/server.mjs',
@@ -93,7 +134,7 @@ const loggable = (args) => args.map((a) => a.replace(/^(JARVIS_CLIENT_KEY=).+$/,
  * environment — an ANTHROPIC_API_KEY on a developer's machine, say — leaks
  * into it. Credentials go over the process port (see start()).
  */
-function embeddedEnv(cfg, env = process.env) {
+function embeddedEnv(cfg, env = process.env, argv = process.argv) {
   const keep = ['SystemRoot', 'SYSTEMROOT', 'windir', 'TEMP', 'TMP', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH', 'APPDATA', 'LOCALAPPDATA', 'PATH', 'Path', 'HOME', 'LANG']
   const out = {}
   for (const k of keep) if (env[k] !== undefined) out[k] = env[k]
@@ -105,6 +146,8 @@ function embeddedEnv(cfg, env = process.env) {
   })
   if (cfg.ai?.baseUrl) out.JARVIS_AI_BASE_URL = cfg.ai.baseUrl
   if (cfg.ai?.model) out.JARVIS_MODEL = cfg.ai.model
+  const research = researchFlag(env, argv)
+  if (research) out.JARVIS_RESEARCH = research
   return out
 }
 
@@ -292,4 +335,4 @@ function createBridgeSupervisor({
   }
 }
 
-module.exports = { createBridgeSupervisor, probe, wslArgs, embeddedEnv, EXIT_PORT_IN_USE }
+module.exports = { createBridgeSupervisor, probe, wslArgs, embeddedEnv, researchFlag, EXIT_PORT_IN_USE }

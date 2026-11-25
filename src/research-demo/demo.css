@@ -1,0 +1,80 @@
+/* The demo's own ground and control strip. Only the demo uses this. */
+:root {
+  --interface: #3cc6ff;
+  --ax-text: #dcecff;
+  --ax-dim: #8199b4;
+  --ax-faint: #4d6580;
+  --ax-line: rgba(84, 168, 255, 0.2);
+  --ax-line-hot: rgba(110, 196, 255, 0.55);
+  --ax-ok: #3fe07f;
+  --ax-warn: #ffb547;
+  --stage-top: 230px;
+  color-scheme: dark;
+  font-family: 'Chakra Petch', system-ui, sans-serif;
+}
+* { box-sizing: border-box; }
+html, body, #root { margin: 0; height: 100%; background: #020812; overflow: hidden; }
+#root { background: radial-gradient(ellipse 60% 55% at 50% 12%, #071c33 0%, transparent 70%), #020812; }
+
+/* A stand-in for the real core, which the demo does not load: it only shows where it stays. */
+.demo-core {
+  position: fixed;
+  left: 50%;
+  top: 112px;
+  width: 150px;
+  height: 150px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  border: 2px solid rgba(60, 198, 255, 0.6);
+  box-shadow: 0 0 40px rgba(60, 198, 255, 0.35), inset 0 0 40px rgba(60, 198, 255, 0.2);
+  animation: demo-pulse 4s ease-in-out infinite;
+}
+.demo-core::after { content: 'core'; position: absolute; inset: 0; display: grid; place-items: center; color: var(--ax-faint); font-size: 11px; letter-spacing: 0.3em; text-transform: uppercase; }
+@keyframes demo-pulse { 50% { box-shadow: 0 0 56px rgba(60, 198, 255, 0.5), inset 0 0 48px rgba(60, 198, 255, 0.28); } }
+@media (prefers-reduced-motion: reduce) { .demo-core { animation: none; } }
+
+.demo-strip {
+  position: fixed;
+  z-index: 90;
+  left: 12px;
+  top: 12px;
+  width: min(260px, calc(100vw - 24px));
+  max-height: calc(100vh - 24px);
+  overflow-y: auto;
+  padding: 10px 12px;
+  color: var(--ax-text);
+  background: rgba(2, 8, 18, 0.9);
+  border: 1px dashed var(--ax-warn);
+  border-radius: 8px;
+  font-size: 12px;
+}
+.demo-strip h1 { margin: 0 0 2px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.12em; color: var(--ax-warn); }
+.demo-strip p { margin: 0 0 8px; color: var(--ax-dim); }
+.demo-strip h2 { margin: 10px 0 4px; font-size: 10px; text-transform: uppercase; letter-spacing: 0.12em; color: var(--ax-faint); }
+.demo-strip .demo-row { display: flex; flex-wrap: wrap; gap: 4px; }
+.demo-strip button {
+  appearance: none; font: inherit; font-size: 11.5px; color: var(--ax-text); background: rgba(10, 28, 48, 0.8);
+  border: 1px solid var(--ax-line); border-radius: 5px; padding: 4px 8px; cursor: pointer;
+}
+.demo-strip button:hover { border-color: var(--ax-line-hot); }
+.demo-strip button:focus-visible { outline: 2px solid var(--interface); outline-offset: 1px; }
+.demo-strip button[aria-pressed='true'] { border-color: var(--interface); color: var(--interface); }
+
+.demo-compact {
+  position: fixed;
+  z-index: 40;
+  left: 50%;
+  bottom: 24px;
+  transform: translateX(-50%);
+  width: min(560px, calc(100vw - 32px));
+  padding: 14px 16px;
+  color: var(--ax-text);
+  background: rgba(6, 16, 30, 0.88);
+  border: 1px solid var(--ax-line);
+  border-radius: 10px;
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+.demo-compact h2 { margin: 0 0 6px; font-size: 13px; color: var(--interface); }
+.demo-compact p, .demo-compact ul { margin: 0 0 6px; }
+.demo-compact small { color: var(--ax-dim); }
