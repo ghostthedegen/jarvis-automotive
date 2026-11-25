@@ -11,6 +11,7 @@ import { AUTO_MENU, isCurrent, viewOf, type Area } from '../lib/assistant/naviga
 import { panelsFor } from '../lib/assistant/layout'
 import { corePlacement, coreTarget, stageTop } from '../lib/assistant/corePlacement'
 import { useAssistant } from '../assistantStore'
+import { useResearch } from '../researchStore'
 import { useReveal, atEdge, NAV_LINGER_MS } from '../revealStore'
 import { AutomotiveOverview } from './AutomotiveOverview'
 import { moveFocus } from '../lib/assistant/keys'
@@ -623,7 +624,9 @@ export function Shell({ onAsk, onMicRetry }: { onAsk: (q: string) => void; onMic
   const area = useNav((s) => s.area)
   const scanOpen = useScan((s) => s.open)
   const recordsOpen = useGarage((s) => s.open)
-  const presenting = useAssistant((s) => s.currentId !== null)
+  // The research workspace takes the stage like a presented result: the core rises to make room.
+  const researchOpen = useResearch((s) => s.workspaceOpen)
+  const presenting = useAssistant((s) => s.currentId !== null) || researchOpen
   const show = panelsFor(area, { scanOpen, recordsOpen })
   const dock = useDockReveal(area)
   useCorePlacement(area, presenting && area === 'home')

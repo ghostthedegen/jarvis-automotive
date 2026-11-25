@@ -1,6 +1,7 @@
 import { createRoot } from 'react-dom/client'
 import './index.css'
 import './plain.css'
+import './ui/research/research.css'
 import App from './App.tsx'
 import { startUnsavedReporting } from './unsaved'
 

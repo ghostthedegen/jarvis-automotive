@@ -119,6 +119,18 @@ export function createWalker(deps: WalkerDeps) {
       play(0)
       return true
     },
+    /** Walk steps made elsewhere (the research workspace's panels), under an id of the caller's choosing. */
+    startSteps(id: string, steps: WalkStep[]): boolean {
+      halt()
+      if (!steps.length) {
+        walk = null
+        emit()
+        return false
+      }
+      walk = { resultId: id, steps, index: 0, status: 'paused' }
+      play(0)
+      return true
+    },
     next() {
       if (!walk) return
       if (walk.index + 1 >= walk.steps.length) {

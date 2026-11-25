@@ -24,6 +24,18 @@ import { createAcks, SLOW_ACK_MS } from './lib/assistant/acks'
 import { createWalker, type Walker } from './lib/assistant/walkthrough'
 import { setControls } from './lib/assistant/controls'
 import { Lightbox } from './ui/Visuals'
+import { ResearchCard } from './ui/research/ResearchCard'
+import { ResearchWorkspace } from './ui/research/ResearchWorkspace'
+import { setResearchCommandHandler, useResearch, type ResearchCommand } from './researchStore'
+import { attachResearch, researchClient, researchRuntime, setResearchHooks } from './lib/research/live'
+import { matchResearchIntent, type ResearchIntent } from './lib/research/intent'
+import { failedSections } from './lib/research/state'
+import { compactResult } from './lib/research/select'
+import { researchWalkSteps } from './lib/research/walk'
+import { ackLine, cancelledLine, compactLine, failureLine, presentLine } from './lib/research/lines'
+import { announceReady, declineReport, presentReport, queueResearchSpeech } from './lib/research/completion'
+import { safeHttpUrl } from './lib/research/url'
+import type { ResearchReport } from './lib/research/types'
 import { useStore } from './store'
 import { startVoice, type Voice, type VoiceMode } from './lib/voice'
 import { createSpeaker, currentVoiceName, audible, setVoiceOutput, cancelAllSpeech, playIntro, voiceOutputOn } from './lib/tts'
@@ -250,6 +262,7 @@ export default function App() {
     clearBootPrefix()
     clearIdle()
     walker.current.interrupted()
+    researchWalker.current.interrupted()
     silence()
     if (isBusy(store.getState().phase)) cancelTask()
     turn.current++
@@ -589,6 +602,245 @@ export default function App() {
     if (listenAfter) afterSpeech()
   }
 
+  // -- research ---------------------------------------------------------------
+
+  /**
+   * Research (lib/research, bridge/research): started only by an explicit
+   * request, run by the bridge, shown on a card and, once the owner agrees, in
+   * a workspace. Lines are spoken through the same public speaker as any other
+   * local answer; nothing here touches the microphone or the voice engine.
+   */
+  const researchWalkerRef = useRef<Walker | null>(null)
+  if (!researchWalkerRef.current) researchWalkerRef.current = createWalker({
+      speak: (text) => {
+        const spk = createSpeaker()
+        speaker.current = spk
+        clearIdle()
+        store.getState().setPhase('speaking')
+        spk.push(text)
+        return { done: spk.end(), cancel: () => spk.cancel() }
+      },
+      voice: () => voiceOutputOn() && !inTray.current,
+      // The narrated panel is the highlighted one; when the walk is over nothing stays lit.
+      onChange: (w) => {
+        const d = useResearch.getState().dispatch
+        d({ t: 'walk', on: !!w && w.status !== 'done' })
+        d({ t: 'active', id: w && w.status !== 'done' ? (w.steps[w.index]?.blockId ?? null) : null })
+      },
+      onEnd: () => afterSpeech(),
+      onRelease: () => afterSpeech(),
+    })
+  const researchWalker = researchWalkerRef as { current: Walker }
+
+  /** Say a line about research: shown in the conversation, spoken when the window is up and nothing else is being said. */
+  const sayResearch = (text: string) => queueResearchSpeech(useResearch.getState(), {
+    current: () => useResearch.getState(),
+    hidden: () => inTray.current,
+    busy: () => isBusy(store.getState().phase),
+    schedule: (fn) => { setTimeout(fn, 1500) },
+    speak: () => {
+    const line = addresser.opening(text)
+    const s = store.getState()
+    s.ensureTurn(newId())
+    s.appendToLastTurn(line)
+    clearIdle()
+    const spk = createSpeaker()
+    speaker.current = spk
+    s.setPhase('speaking')
+    spk.push(line)
+    const mine = turn.current
+    void spk.end().then(() => {
+      if (mine !== turn.current || speaker.current !== spk) return
+      afterSpeech()
+    })
+    },
+  })
+
+  /**
+   * The ready line while the window stays hidden: spoken through the public
+   * speaker with voice output lifted only for this line, and the window,
+   * the microphone and the conversation phase left exactly as they were. With
+   * Voice Response off it stays silent; the card has it on the next open.
+   */
+  const sayInTray = (text: string) => {
+    const s = store.getState()
+    if (!voiceAllowed({ voiceMode: s.voiceMode, voiceResponse: s.voiceResponse }).speak) return
+    const line = addresser.opening(text)
+    s.ensureTurn(newId())
+    s.appendToLastTurn(line)
+    setVoiceOutput(true)
+    const spk = createSpeaker()
+    spk.push(line)
+    void spk.end().finally(() => {
+      if (inTray.current) setVoiceOutput(false)
+    })
+  }
+
+  const researchCtx = () => {
+    const r = useResearch.getState()
+    return { flow: r.flow, workspaceOpen: r.workspaceOpen, hasFailedSection: failedSections(r).length > 0, hasReport: !!r.report }
+  }
+
+  /** A short research answer goes on the ordinary stage as a session-only result. */
+  const compactResearch = (report: ResearchReport) => {
+    if (!deckShown(useNav.getState().area)) useNav.getState().go('home')
+    useAssistant.getState().putResult(compactResult(report, newRequestId()), { present: true })
+    sayResearch(compactLine(report))
+  }
+
+  const startResearch = async (topic: string) => {
+    const r = useResearch.getState()
+    if (r.flow === 'starting' || r.flow === 'researching') {
+      sayResearch(failureLine('busy'))
+      return
+    }
+    // A report left unpresented makes way for the new one.
+    if (r.jobId && r.flow !== 'idle') void researchClient.dismiss(r.jobId)
+    await researchRuntime.start(topic)
+  }
+
+  /** Walk panel to panel without speaking (Next and Previous before, or without, a narrated walk). */
+  const stepPanel = (delta: number) => {
+    const r = useResearch.getState()
+    if (!r.report) return
+    const ids = researchWalkSteps(r.report).map((x) => x.blockId)
+    if (!ids.length) return
+    const at = r.activePanel ? ids.indexOf(r.activePanel) : -1
+    r.dispatch({ t: 'active', id: ids[Math.min(ids.length - 1, Math.max(0, at + delta))] })
+  }
+
+  /** Every research control, voice or button. */
+  const runResearch = (cmd: ResearchCommand) => {
+    const r = useResearch.getState()
+    const d = r.dispatch
+    switch (cmd.kind) {
+      case 'present':
+        if (!r.report) return
+        walker.current.dismiss()
+        presentReport(r.report, {
+          wake: () => desktop()?.alwaysReady?.pageWake?.(),
+          showCompact: compactResearch,
+          dismissJob: () => { if (r.jobId) void researchClient.dismiss(r.jobId) },
+          finishCompact: () => d({ t: 'finish_compact' }),
+          openWorkspace: () => d({ t: 'present' }),
+          sayPresent: () => sayResearch(presentLine()),
+        })
+        return
+      case 'decline':
+        declineReport(d)
+        return
+      case 'close':
+        researchWalker.current.dismiss()
+        d({ t: 'close' })
+        return
+      case 'closeToTray':
+        researchWalker.current.dismiss()
+        d({ t: 'close' })
+        void desktop()?.closeToTray?.()
+        return
+      case 'walk': {
+        if (!r.report) return
+        walker.current.dismiss()
+        const steps = researchWalkSteps(r.report)
+        if (!researchWalker.current.startSteps(r.report.jobId, steps)) sayResearch('There’s nothing in it to walk through.')
+        return
+      }
+      case 'next':
+        if (researchWalker.current.state()) researchWalker.current.next()
+        else stepPanel(1)
+        return
+      case 'previous':
+        if (researchWalker.current.state()) researchWalker.current.previous()
+        else stepPanel(-1)
+        return
+      case 'sources':
+        d({ t: 'sources', on: cmd.on, focus: cmd.focus })
+        return
+      case 'openSource': {
+        const url = safeHttpUrl(r.report?.sources.find((x) => x.id === cmd.sourceId)?.url)
+        if (url) void desktop()?.openExternal(url)
+        return
+      }
+      case 'pin':
+        d({ t: 'pin', on: cmd.on })
+        return
+      case 'expand':
+        d({ t: 'expand', on: cmd.on })
+        return
+      case 'cancel':
+        if (r.flow !== 'starting' && r.flow !== 'researching') return
+        researchRuntime.cancel()
+        sayResearch(cancelledLine())
+        return
+      case 'dismiss':
+        researchWalker.current.dismiss()
+        if (r.jobId) void researchClient.dismiss(r.jobId)
+        d({ t: 'dismiss' })
+        return
+      case 'retry':
+        if (!r.jobId || r.retrying) return
+        d({ t: 'retry', sectionId: cmd.sectionId })
+        void researchClient.retry(r.jobId, cmd.sectionId)
+        return
+      case 'again':
+        if (r.topic) {
+          if (r.jobId) void researchClient.dismiss(r.jobId)
+          d({ t: 'dismiss' })
+          void startResearch(r.topic)
+        }
+        return
+    }
+  }
+
+  /** A spoken or typed research request. Returns nothing: the card and the speaker say the rest. */
+  const answerResearch = (intent: ResearchIntent, said: string, requestId: string) => {
+    const s = store.getState()
+    const a = useAssistant.getState()
+    s.pushTurn({ id: newId(), role: 'user', text: said })
+    a.emit({ type: 'result_ready', requestId, resultId: '', at: Date.now() })
+    // A new question ends any walk-through of an ordinary result.
+    if (intent.kind === 'start' || intent.kind === 'walk') walker.current.dismiss()
+    switch (intent.kind) {
+      case 'start':
+        void startResearch(intent.topic)
+        return
+      case 'present':
+      case 'decline':
+      case 'cancel':
+        runResearch({ kind: intent.kind })
+        return
+      case 'walk':
+        // The walker hands the conversation back itself when it stops talking.
+        runResearch({ kind: 'walk' })
+        return
+      case 'next':
+      case 'previous': {
+        const holding = !!researchWalker.current.state()
+        runResearch({ kind: intent.kind })
+        if (!holding) afterSpeech()
+        return
+      }
+      case 'sources':
+      case 'hide_sources':
+        runResearch({ kind: 'sources', on: intent.kind === 'sources' })
+        break
+      case 'expand':
+        runResearch({ kind: 'expand', on: true })
+        break
+      case 'close':
+        runResearch({ kind: 'close' })
+        break
+      case 'retry': {
+        const first = failedSections(useResearch.getState())[0]
+        if (first) runResearch({ kind: 'retry', sectionId: first })
+        break
+      }
+    }
+    afterSpeech()
+  }
+  const researchLatest = useRef({ say: sayResearch, sayHidden: sayInTray, compact: compactResearch, run: runResearch })
+  researchLatest.current = { say: sayResearch, sayHidden: sayInTray, compact: compactResearch, run: runResearch }
+
   const respond = async (said: string): Promise<void> => {
     const mine = ++turn.current
     // A reply is owed: the addresser counts it, and notices a return after a long break.
@@ -611,6 +863,13 @@ export default function App() {
     // details in them never reach the model. "Confirm" only means something
     // while a preview is waiting for it.
     const garageCmd = matchGarageCommand(said, { pending: !!useGarage.getState().pending })
+    // "Research …", and the answers to what research asks: handled here, with
+    // no model. Each only applies in the state it belongs to (lib/research/intent).
+    const researchIntent = garageCmd ? null : matchResearchIntent(said, researchCtx())
+    if (researchIntent) {
+      answerResearch(researchIntent, said, requestId)
+      return
+    }
     // "Show it", "maximise the chart", "walk me through it": about what is on
     // screen, done here. Garage confirmations come first: "cancel" during a
     // walk-through still cancels a waiting record change.
@@ -1100,6 +1359,7 @@ export default function App() {
     // A walk-through keeps its place: "Hi Jarvis, next" carries on from it.
     const wasWalking = walking() && phase === 'speaking'
     walker.current.interrupted()
+    researchWalker.current.interrupted()
     silence()
     if (wasBusy && !wasWalking) cancelTask()
     if (wasBusy) {
@@ -1874,6 +2134,7 @@ export default function App() {
         // its wake word.
         const walkWasTalking = walking() && s.phase === 'speaking' && walker.current.state()?.status === 'playing'
         walker.current.interrupted()
+        researchWalker.current.interrupted()
         if (walkWasTalking) {
           clearIdle()
           speaker.current = null
@@ -1905,8 +2166,27 @@ export default function App() {
       backFromTrayAt.current = Date.now()
       setVoiceOutput(voiceAllowed({ voiceMode: s.voiceMode, voiceResponse: s.voiceResponse }).speak)
       syncMic()
+
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  // -- research: bridge frames in, spoken milestones out ------------------------
+
+  useEffect(() => {
+    attachResearch()
+    setResearchHooks({
+      onCreated: () => researchLatest.current.say(ackLine()),
+      onRejected: (code) => researchLatest.current.say(failureLine(code)),
+      onReady: (report) => announceReady(report, { hidden: () => inTray.current, say: researchLatest.current.say, sayHidden: researchLatest.current.sayHidden }),
+      onFailed: (code) => researchLatest.current.say(failureLine(code)),
+      onCancelled: () => researchLatest.current.say(cancelledLine()),
+    })
+    setResearchCommandHandler((cmd) => researchLatest.current.run(cmd))
+    return () => {
+      setResearchCommandHandler(null)
+      setResearchHooks({})
+    }
   }, [])
 
   // -- the assistant HUD's controls -------------------------------------------
@@ -1915,6 +2195,7 @@ export default function App() {
     setControls({
       stop: () => {
         if (walking()) walker.current.stop()
+        if (researchWalker.current.state()) researchWalker.current.stop()
         if (isBusy(store.getState().phase)) cutIn()
       },
       ask: (text) => submitText(text),
@@ -2154,6 +2435,8 @@ export default function App() {
       <ScanWorkspace onAsk={submitText} />
       <GarageRecords />
       <Hud />
+      <ResearchCard />
+      <ResearchWorkspace />
       <Boot />
       <Diagnostics />
       <Presence onSend={submitText} onTalk={beginTurn} onFinish={finishTurn} onMicRetry={retryMic} />

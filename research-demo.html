@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      A static, local-only demo of the research card and workspace, driven by
+      made-up data (src/research-demo). It is a page of its own: the app's
+      index.html does not reference it, and it never talks to the network.
+    -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; base-uri 'self'; object-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'none'; frame-src 'none'; form-action 'none'"
+    />
+    <title>JARVIS research demo (made-up data)</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/research-demo/main.tsx"></script>
+  </body>
+</html>

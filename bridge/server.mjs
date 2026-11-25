@@ -35,6 +35,7 @@ import { probeUrl, renderPage } from './page.mjs'
 import { chooseProfile, profilesFrom, MODES } from './profiles.mjs'
 import { makeSpeechGate } from './speech.mjs'
 import { makeTurnGate } from './turns.mjs'
+import { createResearch } from './research/index.mjs'
 
 const PORT = Number(process.env.JARVIS_BRIDGE_PORT ?? 8787)
 
@@ -94,6 +95,7 @@ const DEV_PROVIDER = AI.name === 'claude-code'
  */
 const CLIENT_KEY = typeof SECRETS.clientKey === 'string' ? SECRETS.clientKey : process.env.JARVIS_CLIENT_KEY ?? ''
 delete process.env.JARVIS_CLIENT_KEY
+const RESEARCH = createResearch({ env: process.env, provider: AI, clients: () => wss.clients, keyed: Boolean(CLIENT_KEY) })
 // Run by the desktop app, a missing key means the hand-over failed; serving
 // an open socket instead would fail open. Exit, and let the app say so.
 if (process.parentPort && !/^[A-Za-z0-9_-]{20,128}$/.test(CLIENT_KEY)) {
@@ -1887,6 +1889,11 @@ wss.on('connection', (socket) => {
     try {
       msg = JSON.parse(raw.toString())
     } catch {
+      return
+    }
+
+    if (RESEARCH.handles(msg?.type)) {
+      RESEARCH.handle(socket, msg, raw.length)
       return
     }
 

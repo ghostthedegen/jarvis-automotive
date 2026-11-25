@@ -85,7 +85,7 @@ function unavailable(code) {
 
 /**
  * @param {{ env?: Record<string, string | undefined>, secrets?: { kind?: string, value?: string } | null }} opts
- * @returns {{ name: string, ready: boolean, code: string, detail: string, query: Function }}
+ * @returns {{ name: string, ready: boolean, code: string, detail: string, query: Function, client?: object, credentialKind?: string }}
  */
 export function selectProvider({ env = process.env, secrets = null } = {}) {
   const name = env.JARVIS_AI_PROVIDER || 'claude-code'
@@ -139,5 +139,8 @@ export function selectProvider({ env = process.env, secrets = null } = {}) {
     code: 'ok',
     detail: `Claude API via ${new URL(baseURL).host} (${kind === 'token' ? 'installation token' : 'API key — developer testing only'})`,
     query: (args) => createApiQuery({ ...args, client, fallbacks }),
+    // Research (bridge/research) uses the same client in its own requests, and must know whether it is a service token.
+    client,
+    credentialKind: kind,
   }
 }
