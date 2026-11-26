@@ -13,6 +13,8 @@ export type Panel =
   | 'overview'
   | 'settings'
   | 'library'
+  /** The God's Eye globe (GlobeArea.tsx); only reachable with JARVIS_GEV=1. */
+  | 'globe'
 
 /** Panels that belong to the workshop and never appear on Home. */
 export const AUTOMOTIVE_PANELS: Panel[] = ['autoMenu', 'overview']
@@ -33,6 +35,8 @@ export function panelsFor(area: Area, ws: { scanOpen: boolean; recordsOpen: bool
       return new Set<Panel>(['library'])
     case 'settings':
       return new Set<Panel>(['settings'])
+    case 'globe':
+      return new Set<Panel>(['globe'])
   }
 }
 

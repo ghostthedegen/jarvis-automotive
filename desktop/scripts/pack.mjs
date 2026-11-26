@@ -30,6 +30,7 @@ import { bundleGarage } from './bundle-garage.mjs'
 import { bundleBackend } from './bundle-backend.mjs'
 import { buildWake } from './build-wake.mjs'
 import { bundleVoice } from './bundle-voice.mjs'
+import { resolveGevOut } from './bundle-gev.mjs'
 import { assertProtocolMatch, bridgeProtocol, bundlePythonWorker, parseProtocol, resolveWorkerOut } from './bundle-python-worker.mjs'
 import { LEFTOVER_PIN_NOTICE, applyWorkerConfig, checkAsarPin, makeAfterPack, pinMetadata, buildExtraMetadata, resolvePackOut } from './pack-python-worker.mjs'
 
@@ -53,6 +54,18 @@ if (installer && process.platform !== 'win32' && outDir !== 'release') {
 if (withPythonWorker) {
   // Refuse a worker the bridge cannot speak before anything is built.
   assertProtocolMatch(parseProtocol(readFileSync('python/src/jarvis_backend/service.py', 'utf8')), bridgeProtocol())
+}
+
+// Opt-in built-in globe (JARVIS_PACK_GEV=1): the folder desktop/scripts/bundle-gev.mjs made (JARVIS_GEV_OUT)
+// goes to resources\\gev. Only into a NEW output folder and never into an installer: it is for isolated test runs.
+const withGev = process.env.JARVIS_PACK_GEV === '1'
+const gevOut = resolveGevOut(process.env)
+if (withGev) {
+  if (installer) throw new Error('JARVIS_PACK_GEV=1 builds the isolated directory target only, never the installer')
+  if (outDir === 'release' || existsSync(outDir)) throw new Error('JARVIS_PACK_GEV=1 needs JARVIS_PACK_OUT to be a new folder that does not exist yet')
+  const gevCheck = createRequire(import.meta.url)('../lib/gev-paths.cjs').verifyBuild(gevOut, { deep: true })
+  if (!gevCheck.ok) throw new Error(`the globe build in ${gevOut} is ${gevCheck.reason}: run desktop/scripts/bundle-gev.mjs first`)
+  console.log(`globe build verified (${gevCheck.files} files)`)
 }
 
 const source = sourceState()
@@ -98,6 +111,9 @@ const overrides = {
   },
 }
 const config = applyWorkerConfig({ ...base, ...overrides }, { enabled: withPythonWorker, workerOut, outDir })
+// electron-builder drops any node_modules folder it finds under an extraResources source, so the server's
+// packages travel as their own entry (their files still land in resources\\gev\\node_modules).
+if (withGev) config.extraResources = [...(config.extraResources ?? []), { from: gevOut, to: 'gev' }, { from: `${gevOut}/node_modules`, to: 'gev/node_modules' }]
 const { verifyWorker } = createRequire(import.meta.url)('../lib/worker-integrity.cjs')
 // The existing hook first, then (flag on) the worker is verified against the pin and the BRIDGE's
 // EXPECTED_PROTOCOL, so a failure aborts before any target (NSIS installer) is produced.

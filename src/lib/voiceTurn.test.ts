@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createTurnClock, followUpAccepts, CONT_GAP_MS, TURN_BACKSTOP_MS } from './voiceTurn.ts'
+import { createTurnClock, followUpAccepts, oneWordFollowUpOk, CONT_GAP_MS, TURN_BACKSTOP_MS } from './voiceTurn.ts'
 
 test('turn clock: nothing is known before a recording went in, so any sound may be the speaker', () => {
   const c = createTurnClock()
@@ -44,4 +44,16 @@ test('follow-up gate: loud enough, closed by silence and short is accepted; tele
   assert.equal(followUpAccepts({ ...base, p90: 0.09, captureMs: 16000 }), false)
   assert.equal(followUpAccepts({ ...base, p90: 0.09, bed: 0.05 }), false, 'not three times the learned bed')
   assert.equal(followUpAccepts({ ...base, p90: undefined }), false, 'missing statistics cannot pass the loudness gate')
+})
+
+test('one word in a follow-up: the owner at conversation level is accepted; television at bed level, fillers and the bare name are not', () => {
+  const c = { conversationRef: 0.2, bed: 0.01, closeReason: 'silence', captureMs: 1500, p90: 0.154 }
+  assert.equal(oneWordFollowUpOk('Yes', c), true)
+  assert.equal(oneWordFollowUpOk('Beijing.', c), true)
+  assert.equal(oneWordFollowUpOk('yes', { ...c, p90: 0.02, bed: 0.015 }), false, 'a television word at bed level')
+  assert.equal(oneWordFollowUpOk('yes', { ...c, p90: 0.06 }), false, 'under the one-word bar')
+  assert.equal(oneWordFollowUpOk('yes', { ...c, p90: 0.1 }), false, 'under 0.7 of the conversation')
+  assert.equal(oneWordFollowUpOk('yes', { ...c, closeReason: 'hard-cap' }), false)
+  assert.equal(oneWordFollowUpOk('yes', { ...c, captureMs: 6000 }), false)
+  for (const w of ['um', 'Uh.', 'hmm', 'Jarvis', 'hey', '', "'JARVIS'", '“Uh!”', "'Hi'"]) assert.equal(oneWordFollowUpOk(w, c), false, w)
 })

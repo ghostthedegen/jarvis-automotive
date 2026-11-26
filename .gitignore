@@ -54,6 +54,7 @@ desktop/lib/backend/
 desktop/lib/voice-engine.cjs
 desktop/voices/
 desktop/voice-build/
+desktop/gev-build*/
 
 # Copied out of node_modules by scripts/vendor.mjs — receipt OCR runtime and language data.
 public/tesseract/

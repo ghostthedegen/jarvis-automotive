@@ -50,6 +50,16 @@ contextBridge.exposeInMainWorld(
     diagnostics: Object.freeze({
       validateSnapshot: (snapshot) => ipcRenderer.invoke('jarvis:diagnostics-validate-snapshot', snapshot),
     }),
+    /** God's Eye tab (desktop/lib/gev.cjs). Always present; when the shell does not offer the globe it registers no handler, so a call rejects and the renderer reads that as off. */
+    gev: Object.freeze({
+      call: (req) => ipcRenderer.invoke('jarvis:gev', req && typeof req === 'object' ? req : {}),
+      onState: (fn) => {
+        if (typeof fn !== 'function') return () => {}
+        const listener = (_event, state) => fn(state)
+        ipcRenderer.on('jarvis:gev-state', listener)
+        return () => ipcRenderer.removeListener('jarvis:gev-state', listener)
+      },
+    }),
     /** Always Ready (desktop/lib/wake.cjs): "Hey Jarvis" heard with the window closed or behind. */
     alwaysReady: Object.freeze({
       onListener: (fn) => {

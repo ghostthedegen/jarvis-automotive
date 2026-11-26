@@ -16,7 +16,7 @@ export type ScreenState = {
   result: Pick<Result, 'kind'> | null
 }
 
-const AREA_NAME: Record<Area, string> = { home: 'Home', automotive: 'Automotive', library: 'Library', settings: 'Settings' }
+const AREA_NAME: Record<Area, string> = { home: 'Home', automotive: 'Automotive', library: 'Library', settings: 'Settings', globe: 'the globe' }
 
 const KIND_NAME: Record<Result['kind'], string> = {
   answer: 'an answer',

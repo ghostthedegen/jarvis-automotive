@@ -149,3 +149,31 @@ export async function retryInPieces(pcm16k: Float32Array, transcribe: PieceTrans
 }
 
 const countWords = (s: string) => (s.trim() ? s.trim().split(/\s+/).length : 0)
+
+/** A recording that came back empty is prepared again: levelled to this peak (a very hot or faint capture), and padded with this much quiet either side. */
+export const RETRY_PEAK = 0.5
+export const RETRY_PAD_S = 0.5
+const RETRY_MAX_GAIN = 8
+const RETRY_MIN_GAIN = 0.25
+
+/** The whole recording, untrimmed, levelled and padded: a different preparation from the first try. */
+export function prepareForRetry(pcm16k: Float32Array): Float32Array {
+  let peak = 0
+  for (let i = 0; i < pcm16k.length; i++) if (Number.isFinite(pcm16k[i])) peak = Math.max(peak, Math.abs(pcm16k[i]))
+  const gain = peak > 1e-4 ? Math.min(RETRY_MAX_GAIN, Math.max(RETRY_MIN_GAIN, RETRY_PEAK / peak)) : 1
+  const pad = Math.round(RETRY_PAD_S * SR)
+  const out = new Float32Array(pcm16k.length + 2 * pad)
+  for (let i = 0; i < pcm16k.length; i++) {
+    const sample = pcm16k[i]
+    out[pad + i] = Number.isFinite(sample) ? Math.max(-1, Math.min(1, sample * gain)) : 0
+  }
+  return out
+}
+
+/** One more try at a short empty command recording, in the prepared form. At most one transcription. */
+export async function retryPrepared(pcm16k: Float32Array, transcribe: PieceTranscriber, shouldStop: () => boolean): Promise<{ text: string; words: number; stopped: boolean }> {
+  if (shouldStop()) return { text: '', words: 0, stopped: true }
+  const r = await transcribe(prepareForRetry(pcm16k))
+  const text = 'text' in r ? r.text.trim() : ''
+  return { text, words: countWords(text), stopped: false }
+}

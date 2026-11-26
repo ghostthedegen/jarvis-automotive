@@ -17,6 +17,8 @@ import { AutomotiveOverview } from './AutomotiveOverview'
 import { moveFocus } from '../lib/assistant/keys'
 import { SettingsPage } from './SettingsPage'
 import { LibraryPage } from './LibraryPage'
+import { GlobeArea } from './GlobeArea'
+import { useGev } from '../gevStore'
 
 /**
  * Everything fixed around the reactor, by area (navStore):
@@ -110,6 +112,12 @@ const PATHS: Record<string, ReactNode> = {
       <circle cx="9" cy="8" r="3.2" />
       <path d="M3 19.5c.6-3.3 3-5 6-5s5.4 1.7 6 5" />
       <path d="M15.5 5.2a3 3 0 0 1 0 5.6M17.5 14.8c1.8.6 3 2.2 3.5 4.7" />
+    </>
+  ),
+  globe: (
+    <>
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="M3.5 12h17M12 3.5c2.4 2.4 3.5 5.2 3.5 8.5s-1.1 6.1-3.5 8.5c-2.4-2.4-3.5-5.2-3.5-8.5S9.6 5.9 12 3.5z" />
     </>
   ),
 }
@@ -284,6 +292,7 @@ const AREA_TITLE: Record<Area, string> = {
   automotive: 'Automotive',
   library: 'Library',
   settings: 'Settings',
+  globe: 'God’s Eye',
 }
 
 /**
@@ -449,12 +458,14 @@ function ExitButton({ labelled = false }: { labelled?: boolean }) {
   )
 }
 
-const DOCK: { area: Area; icon: keyof typeof PATHS; label: string }[] = [
+const DOCK_BASE: { area: Area; icon: keyof typeof PATHS; label: string }[] = [
   { area: 'home', icon: 'home', label: 'Home' },
   { area: 'automotive', icon: 'car', label: 'Automotive' },
   { area: 'library', icon: 'history', label: 'Library' },
   { area: 'settings', icon: 'gear', label: 'Settings' },
 ]
+/** The globe has a dock item only when the desktop shell says it offers it (JARVIS_GEV=1; asked once at start). */
+const GLOBE_ITEM = { area: 'globe' as Area, icon: 'globe' as const, label: 'God’s Eye' }
 
 /**
  * The four places. On Home it is hidden until asked for — the pointer at an
@@ -463,6 +474,8 @@ const DOCK: { area: Area; icon: keyof typeof PATHS; label: string }[] = [
  * foot, so it is never more than one reveal away.
  */
 function NavDock({ shown }: { shown: boolean }) {
+  const globeOffered = useGev((s) => s.enabled === true)
+  const DOCK = globeOffered ? [...DOCK_BASE, GLOBE_ITEM] : DOCK_BASE
   const area = useNav((s) => s.area)
   const go = useNav((s) => s.go)
   const phase = useStore((s) => s.phase)
@@ -651,6 +664,7 @@ export function Shell({ onAsk, onMicRetry }: { onAsk: (q: string) => void; onMic
       {show.has('overview') && <AutomotiveOverview onAsk={onAsk} />}
       {show.has('settings') && <SettingsPage onMicRetry={onMicRetry} />}
       {show.has('library') && <LibraryPage />}
+      {show.has('globe') && <GlobeArea />}
     </div>
   )
 }

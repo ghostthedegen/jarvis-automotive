@@ -100,3 +100,18 @@ export function followUpAccepts(c: FollowUpCase): boolean {
 
 /** Follow-up words: at least two, or it is not a sentence. */
 export const FOLLOW_UP_MIN_WORDS = 2
+
+/** One word in a follow-up: louder than a sentence needs to be, short, closed by silence. */
+const ONE_WORD_MIN_P90 = 0.08
+const ONE_WORD_OF_FIRST = 0.7
+const ONE_WORD_OVER_BED = 5
+const ONE_WORD_MAX_MS = 4000
+const FILLERS = new Set(['um', 'uh', 'umm', 'uhh', 'hmm', 'hm', 'mm', 'mmm', 'er', 'erm', 'ah', 'oh', 'huh', 'jarvis', 'hey', 'hi'])
+
+/** May a single recognised word stand as a follow-up? Never a filler or the bare name, and only on stronger evidence of deliberate speech. */
+export function oneWordFollowUpOk(word: string, c: FollowUpCase): boolean {
+  const w = word.toLowerCase().replace(/[^a-z0-9]/g, '')
+  if (!w || FILLERS.has(w)) return false
+  if (c.p90 === undefined || c.closeReason !== 'silence' || c.captureMs > ONE_WORD_MAX_MS) return false
+  return followUpAccepts(c) && c.p90 >= Math.max(ONE_WORD_MIN_P90, ONE_WORD_OF_FIRST * c.conversationRef, ONE_WORD_OVER_BED * c.bed)
+}
