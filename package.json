@@ -21,6 +21,7 @@
     "bridge:writes": "JARVIS_ALLOW_WRITES=1 node bridge/server.mjs",
     "setup": "node scripts/setup.mjs",
     "desktop:dev": "electron .",
+    "desktop:gev-bundle": "node desktop/scripts/bundle-gev.mjs",
     "desktop:pack": "npm run build && node desktop/scripts/pack.mjs",
     "desktop:installer": "npm run build && node desktop/scripts/pack.mjs --installer",
     "desktop:install-dev": "node desktop/scripts/install-dev-win.mjs",

@@ -36,6 +36,10 @@ import { ackLine, cancelledLine, compactLine, failureLine, presentLine } from '.
 import { announceReady, declineReport, presentReport, queueResearchSpeech } from './lib/research/completion'
 import { safeHttpUrl } from './lib/research/url'
 import type { ResearchReport } from './lib/research/types'
+import { gevRoute, type GevIntent } from './lib/gev/intent'
+import { guardGevApi, runGev, showsGlobe } from './lib/gev/runner'
+import { gevClient } from './lib/gev/client'
+import { openChoices, useGev } from './gevStore'
 import { useStore } from './store'
 import { startVoice, type Voice, type VoiceMode } from './lib/voice'
 import { createSpeaker, currentVoiceName, audible, setVoiceOutput, cancelAllSpeech, playIntro, voiceOutputOn } from './lib/tts'
@@ -838,6 +842,35 @@ export default function App() {
     }
     afterSpeech()
   }
+  /** A globe request (lib/gev): done here with no model, and said from what actually happened. */
+  const answerGev = async (intent: GevIntent, said: string, requestId: string) => {
+    const s = store.getState()
+    const a = useAssistant.getState()
+    s.pushTurn({ id: newId(), role: 'user', text: said })
+    a.emit({ type: 'result_ready', requestId, resultId: '', at: Date.now() })
+    walker.current.dismiss()
+    if (showsGlobe(intent) && useNav.getState().area !== 'globe') useNav.getState().go('globe')
+    const mine = turn.current
+    const myAudio = audioEpoch.current
+    s.setPhase('thinking')
+    const g = useGev.getState()
+    const run = await runGev(intent, guardGevApi(gevClient, () => mine === turn.current), undefined, { cameras: g.cameras, selectedId: g.selection?.id ?? '' })
+    // Results can contain requested locations or selected entities; keep them out of logs.
+    if (mine !== turn.current) return
+    if (run.area === 'home' && useNav.getState().area === 'globe') useNav.getState().go('home')
+    const line = addresser.opening(run.line)
+    s.ensureTurn(newId())
+    s.appendToLastTurn(line)
+    clearIdle()
+    if (myAudio !== audioEpoch.current) { afterSpeech(); return }
+    const spk = createSpeaker()
+    speaker.current = spk
+    s.setPhase('speaking')
+    spk.push(line)
+    void spk.end().then(() => {
+      if (mine === turn.current && speaker.current === spk) afterSpeech()
+    })
+  }
   const researchLatest = useRef({ say: sayResearch, sayHidden: sayInTray, compact: compactResearch, run: runResearch })
   researchLatest.current = { say: sayResearch, sayHidden: sayInTray, compact: compactResearch, run: runResearch }
 
@@ -870,6 +903,13 @@ export default function App() {
       answerResearch(researchIntent, said, requestId)
       return
     }
+    // "Show Tokyo on the globe": only where the desktop shell offers the globe (JARVIS_GEV=1).
+    const g0 = useGev.getState()
+    const gev = garageCmd ? null : gevRoute(g0.enabled === true, said, { area: useNav.getState().area, choices: openChoices().map((c) => c.country), cameras: g0.cameras.length })
+    if (gev) {
+      void answerGev(gev, said, requestId)
+      return
+    }
     // "Show it", "maximise the chart", "walk me through it": about what is on
     // screen, done here. Garage confirmations come first: "cancel" during a
     // walk-through still cancels a waiting record change.
@@ -882,7 +922,10 @@ export default function App() {
     walker.current.dismiss()
     // Asked from the Library or Settings: the answer is presented on Home
     // (or Automotive, which a Garage Records command brings forward itself).
-    if (!deckShown(useNav.getState().area)) useNav.getState().go('home')
+    // A spoken question asked while the globe is up is answered aloud and the globe stays: room speech that
+    // reaches the model must not throw the globe away. Typed questions still go to Home, where the answer is shown.
+    const onGlobe = useNav.getState().area === 'globe' && inputSource.current === 'voice'
+    if (!deckShown(useNav.getState().area) && !onGlobe) useNav.getState().go('home')
     // Only an utterance that is wholly an open or search command, nothing more.
     const command = garageCmd ? null : matchOpenCommand(said)
     const local = command ? buildLink(command) : null
@@ -1046,7 +1089,7 @@ export default function App() {
         const area = useNav.getState().area
         const a = useAssistant.getState()
         // The same rule Presence uses: Library and Settings hide the stage.
-        const staged = area !== 'library' && area !== 'settings'
+        const staged = area !== 'library' && area !== 'settings' && area !== 'globe'
         const showing = staged && a.currentId ? a.results.find((r) => r.id === a.currentId) ?? null : null
         const screen = screenTold.take(screenNote({ area, view: area === 'automotive' ? currentView() : null, result: showing }))
         if (screen) notes.push(screen)

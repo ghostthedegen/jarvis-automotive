@@ -2,13 +2,16 @@ import { createRoot } from 'react-dom/client'
 import './index.css'
 import './plain.css'
 import './ui/research/research.css'
+import './ui/gev.css'
 import App from './App.tsx'
 import { startUnsavedReporting } from './unsaved'
+import { loadGevCapabilities } from './gevStore'
 
 // Deliberately no StrictMode: its double-invoked effects would open the
 // microphone and arm the wake-word engine twice, and the second subscription
 // steals the audio stream from the first.
 startUnsavedReporting()
+void loadGevCapabilities()
 
 // Development only (never in a packaged build): the stores, for driving the
 // interface from the console and from the screenshot checks.

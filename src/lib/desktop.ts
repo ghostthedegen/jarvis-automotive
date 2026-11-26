@@ -62,6 +62,8 @@ export type DesktopApi = {
   voiceprint?: DesktopVoiceprint
   /** Snapshot validation by the optional diagnostics worker. Older builds lack it. */
   diagnostics?: { validateSnapshot: (snapshot: unknown) => Promise<unknown> }
+  /** The God's Eye tab (desktop/lib/gev.cjs). Always exposed; the shell answers only when JARVIS_GEV=1, otherwise a call rejects. */
+  gev?: { call: (request: unknown) => Promise<unknown>; onState: (fn: (state: unknown) => void) => () => void }
 }
 
 /** The stored Voice ID profile; see src/lib/speaker.ts for its shape. */

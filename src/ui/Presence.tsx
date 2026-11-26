@@ -85,7 +85,7 @@ export function Presence({
   const listening = phase === 'listening' || phase === 'waking'
   const micError = up && voiceMode && mic?.state === 'error' ? mic.detail : null
   const caption = captionFor({ presence, live, task, micError, dismissed })
-  const onPage = area === 'library' || area === 'settings'
+  const onPage = area === 'library' || area === 'settings' || area === 'globe'
 
   // A starter put in the box (a quick action, "Ask"): bring the composer out
   // and hand over the cursor at the end of it.

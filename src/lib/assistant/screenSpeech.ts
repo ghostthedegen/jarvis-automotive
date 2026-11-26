@@ -28,6 +28,8 @@ export function placeLine(before: Place, after: Place): string {
       return stayed ? 'The Library is already open.' : 'The Library is open.'
     case 'settings':
       return stayed ? 'Settings are already open.' : 'Settings are open.'
+    case 'globe':
+      return stayed ? 'God’s Eye is already open.' : 'God’s Eye is open.'
     case 'automotive': {
       const label = viewLabel(after.view)
       if (stayed) return `${label} is already open.`

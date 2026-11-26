@@ -8,7 +8,7 @@
  * they load, save or where their data lives is touched here.
  */
 
-export type Area = 'home' | 'automotive' | 'library' | 'settings'
+export type Area = 'home' | 'automotive' | 'library' | 'settings' | 'globe'
 
 export const AREAS: { id: Area; label: string }[] = [
   { id: 'home', label: 'Home' },
