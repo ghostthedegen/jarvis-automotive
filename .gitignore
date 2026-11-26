@@ -79,3 +79,11 @@ __pycache__/
 *.pyc
 .venv/
 venv/
+
+# The vendored God's Eye View source is committed; its installs, builds, env files and caches never are.
+vendor/gods-eye-view/node_modules/
+vendor/gods-eye-view/dist/
+vendor/gods-eye-view/.env*
+vendor/gods-eye-view/.gev-cache/
+vendor/gods-eye-view/.gev-logs/
+vendor/gods-eye-view/.npm-cache/

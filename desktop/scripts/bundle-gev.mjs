@@ -2,7 +2,8 @@
  * Builds JARVIS's built-in God's Eye: the globe client and the data server, from
  * a pinned, read-only checkout of God's Eye View (MIT).
  *
- *   JARVIS_GEV_SRC=<checkout> [JARVIS_GEV_OUT=desktop/gev-build] node desktop/scripts/bundle-gev.mjs
+ *   [JARVIS_GEV_SRC=<checkout>] [JARVIS_GEV_OUT=desktop/gev-build] node desktop/scripts/bundle-gev.mjs
+ * Without JARVIS_GEV_SRC the vendored copy in vendor/gods-eye-view/ is built (see its JARVIS-VENDOR.md).
  *
  * Nothing is written into the checkout and no key is read: the checkout is
  * copied (no node_modules content copied, no .env*) to a scratch folder and built
@@ -16,17 +17,20 @@
  */
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync, copyFileSync, realpathSync } from 'node:fs'
+import { cpSync, rmSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync, copyFileSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { build } from 'esbuild'
+import { EXCLUDED, applyPatches } from './vendor-gev.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '../..')
 const PIN_FILE = join(REPO, 'desktop/gev/PIN.json')
+const VENDOR_DIR = join(REPO, 'vendor/gods-eye-view')
+const STUB_DIR = join(REPO, 'desktop/gev/vendor-stubs')
 const FORBIDDEN = [/AIza[0-9A-Za-z_-]{20,}/, /pk\.eyJ[0-9A-Za-z_-]{20,}/, /CESIUM_ION_TOKEN=\S/]
-const SKIP = (name) => name === 'node_modules' || name === '.git' || name.startsWith('.env') || name.startsWith('.gev-')
+const SKIP = (name) => name === 'node_modules' || name === '.git' || name.startsWith('.env') || name.startsWith('.gev-') || name === 'JARVIS-VENDOR.md'
 
 const sha256 = (buf) => createHash('sha256').update(buf).digest('hex')
 const sha256File = (f) => sha256(readFileSync(f))
@@ -64,22 +68,38 @@ export function verifyPin(src, pin = readPin()) {
   const lock = sha256File(join(src, 'package-lock.json'))
   if (lock !== pin.packageLockSha256) throw new Error(`package-lock.json does not match PIN.json (${lock})`)
   const tree = treeFingerprint(src)
-  if (tree !== pin.sourceTreeSha256) throw new Error(`source tree does not match PIN.json (${tree})`)
+  // Either the whole upstream checkout (sourceTreeSha256) or the vendored subset (vendorTreeSha256).
+  if (tree !== pin.sourceTreeSha256 && tree !== pin.vendorTreeSha256) throw new Error(`source tree does not match PIN.json (${tree})`)
   return pin
 }
 
-export function copySource(src, dest) {
+export function copySource(src, dest, install = execFileSync) {
   cpSync(src, dest, { recursive: true, filter: (from) => !SKIP(from.split(sep).pop()) || from === src })
-  cpSync(join(src, 'node_modules'), join(dest, 'node_modules'), { recursive: true, dereference: true })
+  // Always install from the lockfile; source node_modules is unverified and must never enter the build.
+  // Install scripts are not run and the environment carries no key or token.
+  install('npm', ['ci', '--ignore-scripts', '--no-audit', '--no-fund'], { cwd: dest, env: { PATH: process.env.PATH ?? '', HOME: dest, npm_config_cache: join(dest, '.npm-cache') }, stdio: 'inherit' })
+}
+
+/** The scratch copy never holds restricted data, even when the source is a full upstream checkout. Returns what was removed. */
+export function removeRestricted(work) {
+  const removed = []
+  for (const [rel] of EXCLUDED) {
+    if (!existsSync(join(work, rel))) continue
+    rmSync(join(work, rel), { recursive: true, force: true })
+    removed.push(rel)
+  }
+  return removed
 }
 
 const CLIENT_CONFIG = `import { createBrowserViteConfig } from './build/vite.js'
-// No plugins, no keys: the client is built the same for everyone.
-export default createBrowserViteConfig({ plugins: [], photonUrl: 'off', googleApiKey: undefined, cesiumToken: undefined, mapillaryToken: undefined, command: 'build' })
+import { jarvisVendorStubs } from './jarvis-stubs/plugin.mjs'
+// One JARVIS plugin (stand-ins for modules that are not vendored), no keys: the client is built the same for everyone.
+export default createBrowserViteConfig({ plugins: [jarvisVendorStubs()], photonUrl: 'off', googleApiKey: undefined, cesiumToken: undefined, mapillaryToken: undefined, command: 'build' })
 `
 
 function buildClient(scratch, outDir) {
   writeFileSync(join(scratch, 'vite.jarvis.config.mjs'), CLIENT_CONFIG)
+  cpSync(STUB_DIR, join(scratch, 'jarvis-stubs'), { recursive: true })
   // A scrubbed environment: no key, token or proxy setting can reach the build.
   const env = { PATH: process.env.PATH ?? '', HOME: scratch, NODE_ENV: 'production' }
   execFileSync(process.execPath, ['node_modules/vite/bin/vite.js', 'build', '-c', 'vite.jarvis.config.mjs', '--outDir', outDir, '--emptyOutDir'], {
@@ -151,13 +171,15 @@ function copyServerTree(scratch, out, { files, packages }) {
     if (f.startsWith('harness/')) continue
     mkdirSync(dirname(join(out, f)), { recursive: true })
     copyFileSync(join(scratch, f), join(out, f))
-    for (const m of readFileSync(join(scratch, f), 'utf8').matchAll(/local_data\/([a-z0-9_]+)\//g)) dataDirs.add(`src/data/local_data/${m[1]}`)
+    for (const m of readFileSync(join(scratch, f), 'utf8').matchAll(/local_data\/([a-z0-9_]+)\//g)) if (existsSync(join(scratch, `src/data/local_data/${m[1]}`))) dataDirs.add(`src/data/local_data/${m[1]}`)
   }
   mkdirSync(join(out, 'harness'), { recursive: true })
   for (const f of readdirSync(join(scratch, 'harness'))) copyFileSync(join(scratch, 'harness', f), join(out, 'harness', f))
   for (const d of dataDirs) cpSync(join(scratch, d), join(out, d), { recursive: true })
   mkdirSync(join(out, 'public'), { recursive: true })
-  copyFileSync(join(scratch, 'public/quebec-cameras.json'), join(out, 'public/quebec-cameras.json'))
+  // Camera catalogs that are not vendored read as empty, so those packs list nothing (they are switched off anyway).
+  writeFileSync(join(out, 'public/quebec-cameras.json'), '{"source":"not included in JARVIS","count":0,"cameras":[]}\n')
+  for (const [rel] of EXCLUDED) if (rel.startsWith('config/') && !existsSync(join(out, rel))) writeFileSync(join(out, rel), '[]\n')
   writeFileSync(join(out, 'package.json'), '{ "private": true, "type": "module" }\n')
   const closure = dependencyClosure(join(scratch, 'node_modules'), packages)
   for (const p of closure) cpSync(join(scratch, 'node_modules', p), join(out, 'node_modules', p), { recursive: true })
@@ -177,8 +199,7 @@ export function resolveGevOut(env = process.env) {
 }
 
 export async function bundleGev({ src, out, scratchParent = tmpdir(), pin = readPin() } = {}) {
-  if (!src) throw new Error('JARVIS_GEV_SRC (the God\'s Eye View checkout) is required')
-  src = resolve(src)
+  src = resolve(src || VENDOR_DIR)
   out = resolve(out)
   if (existsSync(out)) throw new Error(`${out} already exists; pick a new JARVIS_GEV_OUT (builds are never overwritten)`)
   const canonical = (p) => {
@@ -195,6 +216,8 @@ export async function bundleGev({ src, out, scratchParent = tmpdir(), pin = read
   const work = join(scratch, 'app')
   console.log(`scratch ${scratch}`)
   copySource(src, work)
+  const removed = removeRestricted(work)
+  const patched = applyPatches(work)
   const tmpOut = `${out}.partial`
   if (existsSync(tmpOut)) throw new Error(`${tmpOut} exists from an earlier attempt; pick a new JARVIS_GEV_OUT`)
   mkdirSync(tmpOut, { recursive: true })
@@ -207,12 +230,12 @@ export async function bundleGev({ src, out, scratchParent = tmpdir(), pin = read
   copyFileSync(join(work, 'src/data/local_data/wikidata_cities/cities.json'), join(tmpOut, 'places/cities.json'))
   mkdirSync(join(tmpOut, 'notices'), { recursive: true })
   for (const f of ['LICENSE', 'THIRD_PARTY_NOTICES.md', 'DATA_SOURCES.md']) copyFileSync(join(work, f), join(tmpOut, 'notices', f))
-  const count = writeManifest(tmpOut, { commit: pin.commit, profile: 'personal', serverInputs: inputs.files.length, packages: server.packages, dataDirs: server.dataDirs })
+  const count = writeManifest(tmpOut, { commit: pin.commit, profile: 'personal', source: src === VENDOR_DIR ? 'vendor' : 'checkout', removedRestricted: removed, patched, serverInputs: inputs.files.length, packages: server.packages, dataDirs: server.dataDirs })
   cpSync(tmpOut, out, { recursive: true })
   console.log(`gev built: ${out} (${count} files, ${inputs.files.length} server modules, scratch kept at ${scratch})`)
   return { out, scratch, files: count, ...server }
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
-  await bundleGev({ src: process.env.JARVIS_GEV_SRC, out: resolveGevOut() })
+  await bundleGev({ src: process.env.JARVIS_GEV_SRC || undefined, out: resolveGevOut() })
 }

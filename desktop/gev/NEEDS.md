@@ -1,5 +1,6 @@
 # God's Eye tab: what it needs, and what it does not do
 
+Source: vendored in `vendor/gods-eye-view/` (what is and is not copied, and why: `vendor/gods-eye-view/JARVIS-VENDOR.md`).
 Pinned upstream: God's Eye View `d011646` (MIT), see `PIN.json`. Everything below is about the
 copy JARVIS builds and runs itself. JARVIS ships no keys and asks for none.
 
@@ -28,8 +29,9 @@ Layers that carry terms JARVIS does not control (from `DATA_SOURCES.md` in the b
 
 - OpenSky flights: non-commercial use. JARVIS serves the flights layer through the keyless providers only.
 - NYC DOT, FL511, Houston TranStar, Lithuania Eismoinfo cameras: opt-in packs. Off (never requested).
-- TeleGeography cables (CC BY-NC-SA), Bhote Koshi (CC BY-NC), Webcam Romania: non-commercial. Available as layers
-  inside the globe only if a person switches them on in God's Eye; JARVIS voice never switches them (not in the voice list).
+- TeleGeography cables (CC BY-NC-SA), Bhote Koshi (CC BY-NC), Webcam Romania: not included in this build. The vendored source
+  leaves them out (see `vendor/gods-eye-view/JARVIS-VENDOR.md`); the cables layer reports an error and the Bhote Koshi layers are
+  no-op stand-ins that never enable.
 - Place search uses `places/cities.json` (Wikidata, CC0, 31,827 cities of 15,000 people or more). Offline; nothing is sent anywhere.
 
 ## Cameras: what JARVIS offers

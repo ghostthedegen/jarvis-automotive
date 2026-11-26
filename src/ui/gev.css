@@ -1,5 +1,7 @@
 /* God's Eye tab: the slot is where main places the native globe view; the panel beside it is JARVIS's own (plain.css tokens). */
 html:root .gev {
+  /* Shell renders this inside .ax, a click-through layer; like .ax-page, the tab must take clicks back. */
+  pointer-events: auto;
   position: fixed;
   z-index: 4;
   top: calc(var(--head-h) + 8px);

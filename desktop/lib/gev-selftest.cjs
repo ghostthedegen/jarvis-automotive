@@ -27,6 +27,9 @@ const WINDOW = {
   panel: `(() => ({ open: !!document.querySelector('.gev-panel'), hasStatus: !!document.querySelector('[data-testid="gev-status"]'), hasCard: !!document.querySelector('[data-testid="gev-card"]') }))()`,
   'toggle-panel': `(() => { const b = document.querySelector('.gev-bar button[aria-expanded]'); if (!b) return false; b.click(); return true })()`,
   'click-first-camera': `(() => { const b = document.querySelector('.gev-list[aria-label="Cameras"] button'); if (!b) return false; b.click(); return true })()`,
+  // Real hit-testing: the element under the centre of each control is that control (booleans only).
+  hit: `(() => { const at = (sel) => { const el = document.querySelector(sel); if (!el) return false; const r = el.getBoundingClientRect(); if (r.width < 1 || r.height < 1) return false; const t = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2); return !!t && (t === el || el.contains(t)) }; const zoom = [...document.querySelectorAll('.gev-details button')].find((b) => b.textContent.trim() === 'Zoom in'); const z = (() => { if (!zoom) return false; const r = zoom.getBoundingClientRect(); const t = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2); return !!t && (t === zoom || zoom.contains(t)) })(); return { search: at('.gev-input'), layer: at('.gev-switch'), zoom: z, hide: at('.gev-bar button[aria-expanded]') } })()`,
+  'zoom-rect': `(() => { const b = [...document.querySelectorAll('.gev-details button')].find((x) => x.textContent.trim() === 'Zoom in'); if (!b) return null; const r = b.getBoundingClientRect(); return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2), width: Math.round(r.width), height: Math.round(r.height) } })()`,
   slot: `(() => { const r = document.querySelector('.gev-slot')?.getBoundingClientRect(); return r ? { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) } : null })()`,
 }
 
@@ -37,7 +40,7 @@ const GUM_COUNTER = `(() => { window.__gumCalls = 0; const md = navigator.mediaD
 const rafProbe = (ms) => `new Promise((resolve) => { let n = 0; const t0 = performance.now(); const tick = () => { n++; if (performance.now() - t0 < ${ms}) requestAnimationFrame(tick); else resolve({ frames: n, ms: Math.round(performance.now() - t0), hidden: document.hidden, visibility: document.visibilityState }) }; requestAnimationFrame(tick); setTimeout(() => resolve({ frames: n, timedOut: true, hidden: document.hidden, visibility: document.visibilityState }), ${ms + 2500}) })`
 
 // Page-controlled values never reach the event log. Keep only known structural facts.
-const SAFE_KEYS = new Set(['ok', 'open', 'hasValue', 'hasStatus', 'hasCard', 'hidden', 'loading', 'loadingScreenShown', 'hasMediaDevices', 'timedOut', 'reloading', 'frames', 'ms', 'gumCalls', 'level', 'code', 'phase', 'outcome', 'state', 'result'])
+const SAFE_KEYS = new Set(['ok', 'open', 'hasValue', 'hasStatus', 'hasCard', 'hidden', 'loading', 'loadingScreenShown', 'hasMediaDevices', 'timedOut', 'reloading', 'frames', 'ms', 'gumCalls', 'level', 'code', 'phase', 'outcome', 'state', 'result', 'search', 'layer', 'zoom', 'hide', 'x', 'y', 'width', 'height', 'heightM'])
 const SAFE_WORDS = new Set(['ready', 'loading', 'starting', 'off', 'failed', 'unavailable', 'degraded', 'stopped', 'confirmed', 'unconfirmed', 'not_ready'])
 function safeObservation(value, depth = 0) {
   if (!value || typeof value !== 'object' || Array.isArray(value) || depth > 3) return {}
@@ -98,6 +101,10 @@ function start({ gev, getWindow = () => null, electron, dir, log = () => {} }) {
         return { kind: String(cmd.kind), result: await probe(String(cmd.kind)) }
       case 'gev-state':
         return { state: gev.snap() }
+      case 'gev-height': {
+        const h = gev.snap()?.camera?.heightM
+        return { result: { heightM: Number.isFinite(h) ? Math.round(h) : -1 } }
+      }
       case 'gev-server':
         return { state: gev.server?.state(), port: gev.server?.endpoint()?.port ?? 0, pid: gev.server?.pid() ?? 0, nodeVersion: gev.server?.versions() ?? '' }
       case 'gev-protocol':
@@ -147,11 +154,11 @@ function start({ gev, getWindow = () => null, electron, dir, log = () => {} }) {
     } catch {
       return
     }
-    if (!['gev-call', 'gev-probe', 'gev-state', 'gev-server', 'gev-protocol', 'gev-metrics', 'gev-window', 'gev-raf', 'gev-gum-from-start', 'gev-gum-read', 'gev-view-shot'].includes(cmd?.cmd)) return
+    if (!['gev-call', 'gev-probe', 'gev-state', 'gev-server', 'gev-protocol', 'gev-metrics', 'gev-window', 'gev-raf', 'gev-gum-from-start', 'gev-gum-read', 'gev-view-shot', 'gev-height'].includes(cmd?.cmd)) return
     run(cmd).then((r) => emit(cmd.cmd, { tag: cmd.tag ?? null, ...r }), () => emit(cmd.cmd, { tag: cmd.tag ?? null, error: 'threw' }))
   }, 300).unref()
   emit('gev-selftest-ready', {})
   log('info', 'gev: test hooks on')
 }
 
-module.exports = { start, PROBES, safeObservation }
+module.exports = { start, PROBES, WINDOW, safeObservation }

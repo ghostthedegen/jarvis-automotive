@@ -58,3 +58,10 @@ test('new GEV source files contain no personal home paths', () => {
   assert.ok(files.length >= 10)
   for (const file of files) assert.ok(!readFileSync(file, 'utf8').includes('/home/'), file)
 })
+
+test('the vendored source never ships: no vendor path in electron-builder.yml, and the packed globe is the built output only', () => {
+  assert.ok(!/vendor/i.test(read('electron-builder.yml')), 'electron-builder.yml names no vendor folder')
+  const pack = read('desktop/scripts/pack.mjs')
+  assert.ok(!/vendor\/gods-eye-view/.test(pack), 'pack.mjs reads the built output, not the vendored source')
+  assert.match(read('desktop/scripts/bundle-gev.mjs'), /removeRestricted\(work\)/)
+})
