@@ -73,7 +73,7 @@ import {
 } from './lib/brain'
 import { startAnalyser, micLevel, releaseMic, MicReleasedError } from './lib/audio'
 import { voiceAllowed } from './lib/voiceMode'
-import { micDecision, RELEASE_AFTER_MS, trayStandbyAvailable } from './lib/voiceStandby'
+import { micDecision, HANDOVER_RETRIES, HANDOVER_RETRY_BUSY_MS, HANDOVER_RETRY_MS, RELEASE_AFTER_MS, trayStandbyAvailable } from './lib/voiceStandby'
 import { probeCapabilities, readAiStatus } from './lib/capabilities'
 import { desktop } from './lib/desktop'
 import { env } from './config'
@@ -211,6 +211,8 @@ export default function App() {
   /** The voice loop is being started: not to be started again. */
   const startingVoice = useRef(false)
   const releaseTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const retryTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const handoverRetries = useRef(0)
   const handover = useRef<{ started: number; confirmed: boolean; timer: ReturnType<typeof setTimeout> } | null>(null)
   const handoverFailed = useRef(false)
   const stopClap = useRef<(() => void) | null>(null)
@@ -1677,12 +1679,36 @@ export default function App() {
     handover.current = null
   }
 
+  const cancelRetry = () => {
+    if (retryTimer.current) clearTimeout(retryTimer.current)
+    retryTimer.current = null
+  }
+
+  /** A failed trial is tried again later while he stays dormant: bounded, and never over speech or a loading engine. */
+  const scheduleRetry = (ms = HANDOVER_RETRY_MS) => {
+    if (retryTimer.current || handoverRetries.current >= HANDOVER_RETRIES) return
+    retryTimer.current = setTimeout(() => {
+      retryTimer.current = null
+      const s = store.getState()
+      if (micDecision({ phase: s.phase, voiceMode: s.voiceMode, inTray: inTray.current, trayStandby: trayStandby.current }) !== 'release') return
+      if (!handoverFailed.current) return
+      if (startingVoice.current) return scheduleRetry(HANDOVER_RETRY_BUSY_MS)
+      if (!voice.current) return
+      if (voice.current.pending() || voice.current.held()) return scheduleRetry(HANDOVER_RETRY_BUSY_MS)
+      handoverRetries.current++
+      console.info(`[jarvis] standby handover retry n=${handoverRetries.current}`)
+      handoverFailed.current = false
+      syncMic()
+    }, ms)
+  }
+
   const reclaimHandover = () => {
     const trial = handover.current
     if (!trial) return
     const gapStart = trial.confirmed ? Date.now() : trial.started
     cancelHandover()
     handoverFailed.current = true
+    scheduleRetry(HANDOVER_RETRY_MS)
     if (micDecision({ phase: store.getState().phase, voiceMode: store.getState().voiceMode, inTray: inTray.current, trayStandby: trayStandby.current }) === 'release') {
       if (!voice.current && !startingVoice.current) {
         void startListening().then(() => {
@@ -1695,7 +1721,12 @@ export default function App() {
   const syncMic = () => {
     const s = store.getState()
     const d = micDecision({ phase: s.phase, voiceMode: s.voiceMode, inTray: inTray.current, trayStandby: trayStandby.current })
-    if (d !== 'release') cancelHandover()
+    if (d !== 'release') {
+      cancelHandover()
+      cancelRetry()
+      handoverRetries.current = 0
+      handoverFailed.current = false
+    }
     if (d !== 'release' && releaseTimer.current) {
       clearTimeout(releaseTimer.current)
       releaseTimer.current = null
@@ -2288,9 +2319,7 @@ export default function App() {
     if (!booted) return
     if (voiceMode) syncMic()
     else {
-      cancelHandover()
-      if (releaseTimer.current) clearTimeout(releaseTimer.current)
-      releaseTimer.current = null
+      syncMic()
       stopListening()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2307,10 +2336,12 @@ export default function App() {
       if (listening) {
         if (!trial.confirmed) {
           trial.confirmed = true
+          handoverRetries.current = 0
           clearTimeout(trial.timer)
           console.info(`[jarvis] standby deaf gap ms=${Math.max(0, Date.now() - trial.started)}`)
         }
-      } else reclaimHandover()
+        // Before confirmation, 'not listening' is the listener's normal 'starting': only the 3 s timeout decides.
+      } else if (trial.confirmed) reclaimHandover()
     })
     const check = () =>
       void trayStandbyAvailable(desktop(), navigator.userAgent).then((ok) => {
@@ -2330,6 +2361,7 @@ export default function App() {
       alive = false
       unsubscribeListener?.()
       cancelHandover()
+      cancelRetry()
       off()
       clearInterval(poll)
       if (releaseTimer.current) clearTimeout(releaseTimer.current)

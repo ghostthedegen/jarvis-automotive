@@ -1107,8 +1107,8 @@ test('follow-up window: a recording as loud as the conversation, closed by silen
   // The user, at their own level.
   await say(t, 'and what about the idle pressure', 3000, statsOf('silence', 0.05, 0.09))
   assert.equal(t.state.said.length, 2)
-  // One word is not a sentence.
-  await say(t, 'confirm', 1500, statsOf('silence', 0.05, 0.09))
+  // One quiet word is not a sentence.
+  await say(t, 'confirm', 1500, statsOf('silence', 0.03, 0.06))
   assert.equal(t.state.said.length, 2)
   t.v.stop()
 })
@@ -1134,6 +1134,91 @@ test('follow-up window: the room does not keep the window open (no onHearing fro
   t.vad.segPeak = 0.09
   t.vad.h.onStart()
   assert.equal(t.state.hearing, before + 1)
+  t.v.stop()
+})
+
+test('a short command that came back empty (rec 41 numbers) is retried once, levelled and padded, and delivered', async () => {
+  const t = await rig({ window: { kind: 'await', id: 1 } })
+  sent.length = 0
+  let calls = 0
+  stt.next = async () => (++calls === 1 ? '' : 'turn the lights off')
+  t.vad.h.onStart()
+  t.vad.h.onEnd(recording(0.3), 4717, undefined, statsOf('silence', 0.036, 0.258))
+  await tick(900)
+  assert.equal(calls, 2, 'one retry, no more')
+  assert.deepEqual(t.state.said, ['turn the lights off'])
+  assert.equal(sent[1].length, recording(0.3).pcm.length + 16000, 'the whole recording and both pads reach the model')
+  t.v.stop()
+})
+
+test('a prepared retry in flight is discarded on cancellation or stand-down', async () => {
+  for (const action of ['cancel', 'stand-down'] as const) {
+    const t = await rig({ window: { kind: 'await', id: 1 } })
+    let calls = 0
+    let release = (_: string) => {}
+    stt.next = () => ++calls === 1 ? Promise.resolve('') : new Promise((resolve) => { release = resolve })
+    t.vad.h.onStart()
+    t.vad.h.onEnd(recording(0.3), 4717, undefined, statsOf('silence', 0.036, 0.258))
+    await tick(100)
+    assert.equal(calls, 2)
+    if (action === 'cancel') t.v.cancel()
+    else t.state.mode = 'deaf'
+    release('turn the lights off')
+    await tick(700)
+    assert.equal(calls, 2)
+    assert.deepEqual(t.state.said, [])
+    t.v.stop()
+  }
+})
+
+test('an empty command that stays empty is retried once and then dropped', async () => {
+  const t = await rig({ window: { kind: 'await', id: 1 } })
+  let calls = 0
+  stt.next = async () => (calls++, '')
+  t.vad.h.onStart()
+  t.vad.h.onEnd(recording(0.3), 4717, undefined, statsOf('silence', 0.036, 0.258))
+  await tick(900)
+  assert.equal(calls, 2)
+  assert.deepEqual(t.state.said, [])
+  t.v.stop()
+})
+
+test('an empty long command gets split retries and at most one prepared retry', async () => {
+  const t = await rig({ window: { kind: 'await', id: 1 } })
+  let calls = 0
+  stt.next = async () => (calls++, '')
+  t.vad.h.onStart()
+  t.vad.h.onEnd(loud(10), 10000, undefined, statsOf('silence', 0.05, 0.1))
+  await tick(500)
+  assert.ok(calls > 2 && calls <= 8, `initial + up to six pieces + one prepared: ${calls}`)
+  assert.equal(sent.at(-1)?.length, 11 * 16000)
+  assert.deepEqual(t.state.said, [])
+  t.v.stop()
+})
+
+test('standby never retries an empty recording', async () => {
+  const t = await rig({ mode: 'wake' })
+  let calls = 0
+  stt.next = async () => (calls++, '')
+  t.vad.h.onStart()
+  t.vad.h.onEnd(recording(0.3), 4717, undefined, statsOf('silence', 0.036, 0.258))
+  await tick(300)
+  assert.equal(calls, 1)
+  t.v.stop()
+})
+
+test('follow-up: the owner’s one word is accepted; a television single word at bed level and a lone filler are not; Space/mic accepts one word too', async () => {
+  const t = await rig({ window: { kind: 'await', id: 1 } })
+  await say(t, 'is the boost sensor the cause of the fault', 3000, statsOf('silence', 0.1, 0.2))
+  t.state.window = followUp
+  await say(t, 'um', 1500, statsOf('silence', 0.07, 0.154))
+  await say(t, 'yes', 1500, statsOf('silence', 0.004, 0.012))
+  assert.equal(t.state.said.length, 1)
+  await say(t, 'Beijing', 1500, statsOf('silence', 0.066, 0.154))
+  assert.deepEqual(t.state.said.at(-1), 'Beijing')
+  t.state.window = { kind: 'await', id: 9 }
+  await say(t, 'yes', 1200, statsOf('silence', 0.05, 0.1))
+  assert.deepEqual(t.state.said.at(-1), 'yes')
   t.v.stop()
 })
 

@@ -4,8 +4,8 @@ import { speakingNow } from './tts'
 import { startVad, type SegmentStats, type Vad } from './vad'
 import { mayLearnBackground, newRecDiag, recLine, type RecDiag } from './voiceDiag'
 import { voiceIdGate } from './voiceIdPolicy'
-import { retryInPieces, scanForWake, type WakeScan } from './voicePieces'
-import { createTurnClock, followUpAccepts, FOLLOW_UP_MIN_WORDS, TURN_BACKSTOP_MS, CONT_GAP_MS, type WindowKind } from './voiceTurn'
+import { retryInPieces, retryPrepared, scanForWake, type WakeScan } from './voicePieces'
+import { createTurnClock, followUpAccepts, FOLLOW_UP_MIN_WORDS, oneWordFollowUpOk, TURN_BACKSTOP_MS, CONT_GAP_MS, type WindowKind } from './voiceTurn'
 import { caps } from './capabilities'
 import { isDesktop } from './desktop'
 import { chooseInputEngine } from './inputEngine'
@@ -412,7 +412,7 @@ export async function startVoice(h: VoiceHandlers): Promise<Voice> {
 /** What became of one segment at the transcriber. */
 type Transcribed = { text: string; focus?: SpeechFocus; stt?: SttResult } | { failed: string }
 /** Takes 16kHz mono samples, and does not keep or alter them. */
-type Transcriber = (pcm16k: Float32Array) => Promise<Transcribed>
+type Transcriber = (pcm16k: Float32Array, prepared?: boolean) => Promise<Transcribed>
 
 /** ElevenLabs Scribe, through the bridge, which holds the key. */
 const scribeTranscriber: Transcriber = async (pcm16k) => {
@@ -428,13 +428,13 @@ const scribeTranscriber: Transcriber = async (pcm16k) => {
 }
 
 /** Whisper on this machine (localStt.ts). A load failure is a failure here. */
-const localTranscriber: Transcriber = async (pcm16k) => {
+const localTranscriber: Transcriber = async (pcm16k, prepared) => {
   try {
     // Its own array: the worker takes ownership of what it is given, and the
     // voice check may still need these samples. The speech alone for Moonshine,
     // which is what quiet before the speech defeats; Whisper was never measured
     // for it and has the recording as it came.
-    if (!String(sttState.model).includes('moonshine')) {
+    if (prepared || !String(sttState.model).includes('moonshine')) {
       const stt = await transcribePcmDetail(pcm16k.slice())
       return { text: stt.text, stt }
     }
@@ -831,7 +831,7 @@ async function startSegmentVoice(h: VoiceHandlers, transcriber: Transcriber): Pr
         return
       }
 
-      if (seg.window?.kind === 'follow-up' && mode === 'command' && h.settings().inputMode !== 'push' && words(said) < FOLLOW_UP_MIN_WORDS) {
+      if (seg.window?.kind === 'follow-up' && mode === 'command' && h.settings().inputMode !== 'push' && words(said) < FOLLOW_UP_MIN_WORDS && !oneWordOk(seg, said)) {
         d.outcome = 'dropped:follow-up-short'
         drop('one word in the follow-up window — not a sentence')
         nothingNew()
@@ -941,6 +941,7 @@ async function startSegmentVoice(h: VoiceHandlers, transcriber: Transcriber): Pr
       captureMs: seg.ms,
       closeReason: seg.diag.closeReason,
       p90: seg.stats?.p90,
+      median: seg.stats?.median,
       wakeSeen: Boolean(o.wakeSeen),
       sinceDeliberateMs: performance.now() - lastDeliberateAt,
     })
@@ -949,6 +950,11 @@ async function startSegmentVoice(h: VoiceHandlers, transcriber: Transcriber): Pr
     vad.noteBackground(seg.stats.median)
     vlog(`detector learned background level ${seg.stats.median.toFixed(3)} (bed ${vad.meter().bed.toFixed(3)})`)
   }
+
+  /** A single word in a follow-up stands only on the stricter loudness evidence (voiceTurn.ts). */
+  const oneWordOk = (seg: Segment, said: string) =>
+    words(said) === 1 &&
+    oneWordFollowUpOk(said, { p90: seg.stats?.p90, conversationRef: clock.conversationRef(), bed: vad?.meter().bed ?? 0, closeReason: seg.diag.closeReason, captureMs: seg.ms })
 
   /** A standby recording with no wake phrase in any piece searched. */
   const notWake = (seg: Segment, scan: WakeScan) => {
@@ -994,11 +1000,20 @@ async function startSegmentVoice(h: VoiceHandlers, transcriber: Transcriber): Pr
   /** A recording the model returned no words for: retried in pieces cut at its pauses. */
   const retryEmpty = async (seg: Segment, pcm: Float32Array, result: Extract<Transcribed, { text: string }>, mine: number): Promise<Extract<Transcribed, { text: string }>> => {
     const f = result.focus || speechFocus(pcm)
-    if (f.sentS < 6 || f.speechS < 3) return result
-    const r = await retryInPieces(f.pcm, transcriber, () => stale(mine) || orphaned(seg))
-    seg.diag.retrySplit = { pieces: r.pieces, words: r.words }
-    vlog(`rec ${seg.rec}: no words from ${f.sentS.toFixed(1)}s, retried in ${r.pieces} pieces, ${r.words} words`)
-    return r.text ? { text: r.text, focus: f } : result
+    const stop = () => stale(mine) || orphaned(seg)
+    // A long one is cut at its pauses first.
+    if (f.sentS >= 6 && f.speechS >= 3) {
+      const r = await retryInPieces(f.pcm, transcriber, stop)
+      seg.diag.retrySplit = { pieces: r.pieces, words: r.words }
+      vlog(`rec ${seg.rec}: no words from ${f.sentS.toFixed(1)}s, retried in ${r.pieces} pieces, ${r.words} words`)
+      if (r.text) return { text: r.text, focus: f }
+    }
+    // Then once more, whole, levelled and padded, if it was a command someone asked for and is not too long.
+    if (pcm.length > 12 * 16000 || f.speechS < 0.5) return result
+    const p = await retryPrepared(pcm, (audio) => transcriber(audio, true), stop)
+    seg.diag.retrySplit ??= { pieces: 1, words: p.words }
+    vlog(`rec ${seg.rec}: no words from ${f.sentS.toFixed(1)}s, retried levelled and padded, ${p.words} words`)
+    return p.text ? { text: p.text, focus: f } : result
   }
 
   /** Work on a segment that must go no further: cancelled, stopped, or enrolment has the mic. */
