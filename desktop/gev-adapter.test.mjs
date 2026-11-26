@@ -33,7 +33,10 @@ function fakePage({ ready = true, move = true, runnerResult = { ok: true }, star
         }
       : undefined,
   }
-  const ctx = vm.createContext({ window, setTimeout, Date, Math, Promise, JSON, Number, Object })
+  let now = 1_000_000
+  class FakeDate extends Date { static now() { return now } }
+  const fakeSetTimeout = (callback, ms) => setImmediate(() => { now += ms; callback() })
+  const ctx = vm.createContext({ window, setTimeout: fakeSetTimeout, Date: FakeDate, Math, Promise, JSON, Number, Object })
   return { ctx, window, runs, pose, run: (code) => vm.runInContext(code, ctx) }
 }
 

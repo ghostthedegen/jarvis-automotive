@@ -4,7 +4,7 @@ import { createRequire } from 'node:module'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { FakeChild, wait } from './gev-fakes.mjs'
+import { FakeChild } from './gev-fakes.mjs'
 
 const require = createRequire(import.meta.url)
 const { createGevServer } = require('./lib/gev-server.cjs')
@@ -20,6 +20,7 @@ function setup(script, opts = {}) {
   })
   return { server, forks, states }
 }
+const flush = () => new Promise(setImmediate)
 const listening = { reply: (c) => { c.emit('message', { type: 'versions', node: '24.15.0' }); c.emit('message', { type: 'listening', port: 50123 }) } }
 
 test('starts on demand, once; the secret is random per launch and keys never pass to the child', async () => {
@@ -56,9 +57,12 @@ test('an unsupported runtime or a failed start is reported and not retried forev
   assert.equal(f.server.state(), 'degraded')
 })
 
-test('a child that never answers times out and is killed', async () => {
+test('a child that never answers times out and is killed', async (ctx) => {
+  ctx.mock.timers.enable({ apis: ['setTimeout'] })
   const t = setup({ reply: () => {} }, { timeout: 30 })
-  const r = await t.server.start()
+  const pending = t.server.start()
+  ctx.mock.timers.tick(30)
+  const r = await pending
   assert.deepEqual(r, { ok: false, reason: 'timeout' })
   assert.equal(t.forks[0].child.killed, true)
 })
@@ -67,24 +71,28 @@ test('an unexpected exit restarts once, then reports degraded; a deliberate stop
   const t = setup(listening)
   await t.server.start()
   t.forks[0].child.emit('exit', 1)
-  await wait(20)
+  await flush()
   assert.equal(t.forks.length, 2)
   assert.equal(t.server.state(), 'ready')
   t.forks[1].child.emit('exit', 1)
-  await wait(20)
+  await flush()
   assert.equal(t.forks.length, 2)
   assert.equal(t.server.state(), 'degraded')
   const s = setup(listening)
   await s.server.start()
   s.server.stop()
-  await wait(10)
+  await flush()
   assert.equal(s.forks.length, 1)
   assert.equal(s.server.state(), 'stopped')
 })
 
-test('a bad port in the child message is ignored', async () => {
+test('a bad port in the child message is ignored', async (ctx) => {
+  ctx.mock.timers.enable({ apis: ['setTimeout'] })
   const t = setup({ reply: (c) => { c.emit('message', { type: 'listening', port: 0 }); c.emit('message', { type: 'listening', port: 99999 }); c.emit('message', { type: 'listening', port: '80' }) } }, { timeout: 30 })
-  assert.equal((await t.server.start()).ok, false)
+  const pending = t.server.start()
+  await flush()
+  ctx.mock.timers.tick(30)
+  assert.equal((await pending).ok, false)
 })
 
 test('the child entry demands Node 24.14 or newer', () => {

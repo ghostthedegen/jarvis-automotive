@@ -3,11 +3,13 @@ import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { fakeElectron, makeBuild, wait } from './gev-fakes.mjs'
+import { fakeElectron, makeBuild } from './gev-fakes.mjs'
 
 const require = createRequire(import.meta.url)
 const { createGev } = require('./lib/gev.cjs')
 const { verifyBuild, resolveGevDir } = require('./lib/gev-paths.cjs')
+
+const flush = () => new Promise(setImmediate)
 
 const CAMERA = { eyeLat: 51.0, eyeLon: -0.1, heightM: 150000, headingDeg: 0, pitchDeg: -35, lookLat: 51.5075, lookLon: -0.1277 }
 const FLY = 'op\\":\\"flyTo'
@@ -41,14 +43,16 @@ test('open starts the data server once, makes one view and registers app://gev o
   for (const r of [a, b]) assert.ok(!JSON.stringify(r).includes(opts.env.GEV_SERVER_SECRET) && !JSON.stringify(r).includes('50123'))
 })
 
-test('flyTo and status report what the globe was read back doing, never what was asked', async () => {
+test('flyTo and status report what the globe was read back doing, never what was asked', async (ctx) => {
+  ctx.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000_000 })
   const t = setup()
   await t.call({ action: 'open' })
   const page = t.views[0].webContents
   t.views[0].webContents.scripts = [[FLY, ok({ camera: CAMERA, target: { lat: 51.5074, lon: -0.1278, rangeM: 150000 }, offTargetKm: 0.04, token: 'x' })], [STAT, ok({ camera: CAMERA, layers: 39, enabled: 3 })], ['window.__jarvisGev', true]]
   t.gev.view.layout({ x: 0, y: 0, width: 500, height: 400, visible: true })
   page.emit('did-finish-load')
-  await wait(700)
+  ctx.mock.timers.tick(20)
+  await flush()
   assert.equal(t.gev.snap().phase, 'ready')
   const f = await t.call({ action: 'flyTo', lat: 51.5074, lon: -0.1278, rangeM: 150000 })
   assert.deepEqual([f.ok, f.outcome, f.observed.camera.lookLat], [true, 'confirmed', 51.5075])
@@ -74,19 +78,21 @@ test('a data server that cannot start is reported, with no view', async () => {
 })
 
 test('closing during the server start prevents the view', async () => {
-  const t = setup({ child: { reply: (c) => setTimeout(() => c.emit('message', { type: 'listening', port: 50123 }), 30) } })
+  const t = setup({ child: { reply: () => {} } })
   const pending = t.call({ action: 'open' })
   await t.call({ action: 'close' })
+  t.forks[0].child.emit('message', { type: 'listening', port: 50123 })
   assert.equal((await pending).ok, false)
   assert.equal(t.views.length, 0)
 })
 
-test('close stops the idle server after its timer; the quit hook kills it at once', async () => {
+test('close stops the idle server after its timer; the quit hook kills it at once', async (ctx) => {
+  ctx.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000_000 })
   const t = setup()
   await t.call({ action: 'open' })
   await t.call({ action: 'close' })
   assert.equal(t.gev.server.state(), 'ready')
-  await wait(120)
+  ctx.mock.timers.tick(40)
   assert.equal(t.gev.server.state(), 'stopped')
   assert.equal(t.forks[0].child.killed, true)
   const q = setup()
@@ -129,11 +135,12 @@ test('where the build is found: dev override, packaged resources, beside the sou
 })
 
 test('quit while startup is pending cannot create a view or restore state', async () => {
-  const t = setup({ child: { reply: (c) => setTimeout(() => c.emit('message', { type: 'listening', port: 50123 }), 30) } })
+  const t = setup({ child: { reply: () => {} } })
   const pending = t.call({ action: 'open' })
   t.gev.stopAll()
   assert.equal((await pending).ok, false)
-  await wait(50)
+  t.forks[0].child.emit('message', { type: 'listening', port: 50123 })
+  await flush()
   assert.equal(t.views.length, 0)
   assert.equal(t.gev.server.state(), 'stopped')
 })
@@ -143,9 +150,9 @@ test('a ready view reports degraded and open recovers the data server', async ()
   await t.call({ action: 'open' })
   t.gev.view.setPhase('ready')
   t.forks[0].child.emit('exit', 1)
-  await wait(20)
+  await flush()
   t.forks[1].child.emit('exit', 1)
-  await wait(20)
+  await flush()
   assert.equal(t.gev.snap().phase, 'degraded')
   assert.equal((await t.call({ action: 'open' })).ok, true)
   assert.equal(t.gev.snap().phase, 'ready')

@@ -12,6 +12,27 @@ const rad = (d) => (d * Math.PI) / 180
 
 /** A fake God's Eye page with layers, a camera layer, a zoom runner and a start view, in a vm context. */
 function fakePage({ cameras = [], zoomFactor = 0.5, zoomResult = { ok: true }, layerFlips = true, layerResult = { ok: true } } = {}) {
+  // Advance VM timers in deadline order, giving promise continuations a turn between timers.
+  let now = Date.now()
+  const timers = []
+  let scheduled = false
+  const fakeSetTimeout = (callback, ms) => {
+    timers.push({ callback, at: now + ms })
+    timers.sort((a, b) => a.at - b.at)
+    if (!scheduled) {
+      scheduled = true
+      setImmediate(function tick() {
+        const timer = timers.shift()
+        now = timer.at
+        timer.callback()
+        if (timers.length) setImmediate(tick)
+        else scheduled = false
+      })
+    }
+  }
+  class FakeDate extends Date {
+    static now() { return now }
+  }
   const pose = { lat: 51.5, lon: -0.12, height: 100_000, heading: 0, pitch: -0.6 }
   const rows = new Map(VOICE_IDS.map((id) => [id, { id, name: id, enabled: false, stats: {} }]))
   const state = { active: null, cctvReads: 0 }
@@ -55,8 +76,8 @@ function fakePage({ cameras = [], zoomFactor = 0.5, zoomResult = { ok: true }, l
       styleManager: { homeView: { lat: 35, lon: -82.5, height: 23_000_000 }, returnToStart: async () => Object.assign(pose, { lat: 35, lon: -82.5, height: 23_000_000 }) },
     },
   }
-  const ctx = vm.createContext({ window, setTimeout, Date, Math, Promise, JSON, Number, Object, Array, String })
-  return { rows, pose, state, run: (code) => vm.runInContext(code, ctx) }
+  const ctx = vm.createContext({ window, setTimeout: fakeSetTimeout, Date: FakeDate, Math, Promise, JSON, Number, Object, Array, String })
+  return { rows, pose, state, now: () => now, run: (code) => vm.runInContext(code, ctx) }
 }
 
 async function boot(opts) {
@@ -88,8 +109,10 @@ test('zoom is confirmed only by a real height change in the right direction', as
 
 test('zoom: a runner that says ok but moves nothing is unconfirmed; the minimum distance is its own reason; a throw is failed', async () => {
   const still = await boot({ zoomFactor: 1 })
+  const started = still.page.now()
   const same = await still.call({ op: 'zoom', dir: 'in', amount: 'lot' })
   assert.deepEqual([same.outcome, same.reason], ['unconfirmed', 'height-unchanged'])
+  assert.ok(still.page.now() - started >= 500, 'camera stability was observed for the settle period')
   const limit = await boot({ zoomResult: { ok: false, error: 'Camera is already at the minimum target distance' } })
   const r = await limit.call({ op: 'zoom', dir: 'in', amount: 'little' })
   assert.deepEqual([r.outcome, r.reason], ['unconfirmed', 'at-limit'])

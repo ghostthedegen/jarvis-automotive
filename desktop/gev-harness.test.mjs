@@ -47,9 +47,13 @@ test('router: a throwing or rejecting handler answers 500 JSON and never crashes
   r.handle(fakeReq('/a'), a, () => {})
   assert.equal(a.status, 500)
   assert.ok(!a.body.includes('boom'))
+  let done
+  const completed = new Promise((resolve) => { done = resolve })
   const b = fakeRes()
+  const end = b.end
+  b.end = function (body) { end.call(this, body); done() }
   r.handle(fakeReq('/b'), b, () => {})
-  await new Promise((resolve) => setTimeout(resolve, 5))
+  await completed
   assert.equal(b.status, 500)
   const c = fakeRes()
   r.handle(fakeReq('http://evil.example/x'), c, () => {})

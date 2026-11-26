@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
-import { fakeElectron, pageEvent, wait } from './gev-fakes.mjs'
+import { fakeElectron, pageEvent } from './gev-fakes.mjs'
 
 const require = createRequire(import.meta.url)
 const { createGevView, lockSession, PARTITION } = require('./lib/gev-view.cjs')
@@ -15,6 +15,13 @@ function setup(opts = {}) {
   return { ...f, view, logs, registered }
 }
 const created = (t) => t.views[0]
+const flush = () => new Promise(setImmediate)
+async function advance(t, ms, step = ms) {
+  for (let elapsed = 0; elapsed < ms; elapsed += step) {
+    t.mock.timers.tick(Math.min(step, ms - elapsed))
+    await flush()
+  }
+}
 
 test('the view is sandboxed, has no preload, its own partition, and is muted at creation', () => {
   const t = setup()
@@ -134,12 +141,13 @@ test('hidden window, minimise, a closed area and a modal all hide it; show bring
   assert.equal(v.visible, false)
 })
 
-test('hidden for the idle time, the view is destroyed and a new one opens fresh', async () => {
+test('hidden for the idle time, the view is destroyed and a new one opens fresh', async (ctx) => {
+  ctx.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000_000 })
   const t = setup()
   t.view.ensure()
   const v = created(t)
   t.view.layout({ x: 0, y: 0, width: 100, height: 100, visible: false })
-  await wait(80)
+  await advance(ctx, 80)
   assert.equal(v.webContents.destroyed, true)
   assert.equal(t.win.children.length, 0)
   assert.equal(t.view.phase(), 'off')
@@ -147,24 +155,26 @@ test('hidden for the idle time, the view is destroyed and a new one opens fresh'
   assert.deepEqual(t.views[1].webContents.loads, [`${BASE}/index.html?embed=1`])
 })
 
-test('visible again before the timer cancels the idle close; window closed destroys', async () => {
+test('visible again before the timer cancels the idle close; window closed destroys', async (ctx) => {
+  ctx.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000_000 })
   const t = setup()
   t.view.ensure()
   t.view.layout({ x: 0, y: 0, width: 100, height: 100, visible: false })
   t.view.layout({ x: 0, y: 0, width: 100, height: 100, visible: true })
-  await wait(80)
+  await advance(ctx, 80)
   assert.equal(created(t).webContents.destroyed, false)
   t.win.emit('closed')
   assert.equal(created(t).webContents.destroyed, true)
   assert.equal(t.view.isAlive(), false)
 })
 
-test('coming back from the tray recreates a view that was closed while hidden', async () => {
+test('coming back from the tray recreates a view that was closed while hidden', async (ctx) => {
+  ctx.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000_000 })
   const t = setup()
   t.view.ensure()
   t.view.layout({ x: 0, y: 0, width: 100, height: 100, visible: true })
   t.win.emit('hide')
-  await wait(80)
+  await advance(ctx, 80)
   assert.equal(t.view.isAlive(), false)
   t.win.emit('show')
   assert.equal(t.views.length, 2)
@@ -182,7 +192,8 @@ test('an explicit close is not undone by the window coming back', () => {
 
 const STATUS = JSON.stringify({ id: 1, outcome: 'confirmed', observed: { camera: { eyeLat: 51, eyeLon: 0, heightM: 3.1e6, headingDeg: 0, pitchDeg: -90, lookLat: 51.5, lookLon: -0.13 }, layers: 39, enabled: 4 } })
 
-test('the adapter goes in after load, readiness waits for a confirmed status, and calls never reach an unready page', async () => {
+test('the adapter goes in after load, readiness waits for a confirmed status, and calls never reach an unready page', async (ctx) => {
+  ctx.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000_000 })
   const t = setup()
   t.view.ensure()
   t.view.layout({ x: 0, y: 0, width: 100, height: 100, visible: true })
@@ -192,20 +203,21 @@ test('the adapter goes in after load, readiness waits for a confirmed status, an
   c.scripts = [['__jarvisGev ?', () => (++answers < 3 ? { id: 1, outcome: 'not_ready', reason: 'globe-loading' } : JSON.parse(STATUS))], ['window.__jarvisGev', true]]
   c.emit('did-finish-load')
   assert.equal(t.view.phase(), 'loading')
-  await wait(200)
+  await advance(ctx, 200, 20)
   assert.equal(t.view.phase(), 'ready')
   assert.equal(t.view.snapshot().camera.lookLat, 51.5)
   assert.ok(c.executed.some((x) => x.includes('adapterMain') || x.includes('__jarvisGev')))
 })
 
-test('a globe that never answers is reported failed after the ready timeout', async () => {
+test('a globe that never answers is reported failed after the ready timeout', async (ctx) => {
+  ctx.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000_000 })
   const t = setup()
   t.view.ensure()
   t.view.layout({ x: 0, y: 0, width: 100, height: 100, visible: true })
   const c = created(t).webContents
   c.scripts = [['__jarvisGev ?', { id: 1, outcome: 'not_ready' }], ['window.__jarvisGev', true]]
   c.emit('did-finish-load')
-  await wait(700)
+  await advance(ctx, 440, 20)
   assert.equal(t.view.phase(), 'failed')
   assert.ok(t.logs.some(([l, m]) => l === 'warn' && m === 'gev: globe never became ready'))
 })
@@ -222,14 +234,15 @@ test('a crashed page reloads once, then is reported failed', () => {
   assert.equal(t.view.phase(), 'failed')
 })
 
-test('repeated adapter injection failures reach the readiness deadline', async () => {
+test('repeated adapter injection failures reach the readiness deadline', async (ctx) => {
+  ctx.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000_000 })
   const t = setup({ view: { readyTimeoutMs: 40, pollMs: 10 } })
   t.view.ensure()
   t.view.layout({ x: 0, y: 0, width: 100, height: 100, visible: true })
   const c = created(t).webContents
   c.executeJavaScript = async () => { throw new Error('injection failed') }
   c.emit('did-finish-load')
-  await wait(100)
+  await advance(ctx, 60, 10)
   assert.equal(t.view.phase(), 'failed')
   t.view.destroy()
 })
