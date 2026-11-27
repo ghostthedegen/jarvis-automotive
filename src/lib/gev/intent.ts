@@ -35,16 +35,24 @@ export type GevIntent =
 
 const MAX_WORDS = 14
 const COORD_ALT = 1_000_000
-const G = String.raw`(?:the )?(?:god(?:'s|s)? eye(?: view)?|globe|earth view)`
-const POL = String.raw`(?:(?:can|could|would|will) you )?`
+/**
+ * The globe's names. "God's I" / "Gods I" is how the recogniser often writes "God's Eye"; it only counts inside a whole
+ * globe command (every pattern below is anchored and needs an action), so the words alone never trigger anything.
+ */
+const G = String.raw`(?:the )?(?:(?:god(?:'s|s)? eye|god(?:'s|s) i)(?: view)?|globe|earth view)`
+/** Polite openings ("can you", "could you just"); "please" and "Jarvis" are already dropped by norm(). */
+const POL = String.raw`(?:(?:can|could|would|will) you (?:just )?)?(?:just )?`
+/** Harmless endings: "… for me", "… now". */
+const END = String.raw`(?: for me)?(?: now)?(?: for me)?`
+const OPEN_VERB = String.raw`(?:open(?: up)?|show me|show|launch|display|bring up|pull up|go to|switch to|take me to|start(?: up)?|load(?: up)?)`
 const re = (body: string) => new RegExp(`^${body}$`)
 
-const OPEN = re(`${POL}(?:open|show me|show|launch|display|bring up|pull up|go to|switch to|take me to) ${G}`)
-const CLOSE = re(`${POL}(?:close|leave|hide|exit|dismiss|shut|get out of) ${G}`)
+const OPEN = re(`${POL}${OPEN_VERB} ${G}${END}`)
+const CLOSE = re(`${POL}(?:close|leave|hide|exit|dismiss|shut|get out of) ${G}${END}`)
 const ZOOM_Q = [re(`${POL}zoom (in|out)(?: on| in| the)? ${G}`), re(`${G} zoom (in|out)`)]
 const DESCRIBE_Q = re(`what (?:am i (?:looking|seeing)|can i see|is this|is that) (?:at )?(?:on|in) ${G}`)
-const COMPOUND = re(`${POL}(?:open|launch|show me|show|bring up|pull up|go to|switch to|take me to) ${G},? (?:and|then) (.+)`)
-const RELOAD = re(`${POL}(?:reload|refresh) ${G}`)
+const COMPOUND = re(`${POL}${OPEN_VERB} ${G}(?: for me)?,? (?:and(?: then)?|then) (.+)`)
+const RELOAD = re(`${POL}(?:reload|refresh) ${G}${END}`)
 const STATUS = re(
   `(?:what(?:'s| is) (?:on|showing on|enabled on|running on) ${G}|${G} status|(?:is|are) ${G} (?:running|up|working|available)|(?:what|which) layers are (?:on|showing|enabled)(?: on)? ${G})`,
 )
