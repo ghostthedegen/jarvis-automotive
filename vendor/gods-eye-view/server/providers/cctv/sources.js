@@ -2857,7 +2857,7 @@ export function vegvesenCameraToSource(feature) {
   // Live video when the camera publishes HLS on the agency's own host; the
   // still stays the snapshot fallback. CCTV_VEGVESEN_VIDEO=0 keeps stills only.
   const videoUrl =
-    String(process.env.CCTV_VEGVESEN_VIDEO || '1').trim() !== '0' &&
+    String(process.env.CCTV_VEGVESEN_VIDEO || '').trim() === '1' &&
     Number(props.videoServiceLevel) > 0 &&
     String(props.videoEncodingStandard ?? '').toLowerCase() === 'hls' &&
     String(props.videoUrl ?? '').trim() === VEGVESEN_VIDEO_URL(rawId)

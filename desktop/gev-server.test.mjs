@@ -32,8 +32,9 @@ test('starts on demand, once; the secret is random per launch and keys never pas
   assert.equal(t.forks.length, 1)
   const env = t.forks[0].args[2].env
   assert.deepEqual(Object.keys(env).filter((k) => !k.startsWith('CCTV_')).sort(), ['GEV_SERVER_DIR', 'GEV_SERVER_SECRET', 'PATH', 'SystemRoot'])
-  // Packs whose terms are not stated are switched off at the data server; nothing else is configured.
-  assert.ok(Object.keys(env).filter((k) => k.startsWith('CCTV_')).every((k) => env[k] === '0' && /^CCTV_[A-Z0-9_]+_ENABLED$/.test(k)))
+  // Packs whose terms are not stated are switched off, and video whose licence does not cover embedding is off;
+  // every camera setting passed down is an "off" and nothing else is configured.
+  assert.ok(Object.keys(env).filter((k) => k.startsWith('CCTV_')).every((k) => env[k] === '0' && (/^CCTV_[A-Z0-9_]+_ENABLED$/.test(k) || k === 'CCTV_VEGVESEN_VIDEO')))
   assert.equal(env.CCTV_TFL_ENABLED, undefined)
   assert.equal(env.CCTV_TXDOT_ENABLED, '0')
   assert.equal(env.GEV_SERVER_SECRET.length, 48)

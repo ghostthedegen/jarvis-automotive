@@ -4,6 +4,6 @@
   "commit": "d011646",
   "packageLockSha256": "73499a5fd85e05b3bac303cd4e7b37de036d6a91367565ba859f344f51b5ec1d",
   "sourceTreeSha256": "7e8d8419f96d377c9fe420c655b459de126bf5f0f2d08dd7be3c65e3ffac038e",
-  "vendorTreeSha256": "d7ce6b2c3aab7219cba96c875ee44dd59d75a3784ea0cd87519ad9be433e7705",
-  "vendorNote": "Subset of the upstream tree (see vendor/gods-eye-view/JARVIS-VENDOR.md, which is not part of the fingerprint); sourceTreeSha256 is the whole upstream checkout."
+  "vendorTreeSha256": "096d8ed70cb00dbeae8d4631cc0706334bcef7ffc4d0c373803d63fdc97626a9",
+  "vendorNote": "Subset of the upstream tree with JARVIS's pinned patches applied (see vendor/gods-eye-view/JARVIS-VENDOR.md, which is not part of the fingerprint); sourceTreeSha256 is the whole, unpatched upstream checkout."
 }

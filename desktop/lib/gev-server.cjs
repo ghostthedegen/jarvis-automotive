@@ -16,8 +16,11 @@ const START_TIMEOUT_MS = 30_000
 const ENV_PASS = ['SystemRoot', 'WINDIR', 'TEMP', 'TMP', 'USERPROFILE', 'ComSpec', 'PATHEXT', 'PATH', 'HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY']
 
 // Camera packs whose reuse terms are not stated (or that need an account) are switched off at the data server.
-// Austin and Caltrans have no switch in God's Eye; gev-cameras.cjs filters them out of what JARVIS offers.
-const CCTV_OFF = ['TXDOT', 'TALLINN', 'TARKTEE', 'WARENDORF', 'A22', 'WORLD_CAMERAS', 'DELDOT', 'KINGCOUNTY', 'WSDOT', 'TAIWAN', 'QUEBEC', 'ONTARIO', 'OTTAWA']
+// Austin and Caltrans get their switch from a pinned patch (desktop/scripts/vendor-gev.mjs); gev-cameras.cjs also
+// keeps them out of what JARVIS offers.
+const CCTV_OFF = ['AUSTIN', 'CALTRANS', 'TXDOT', 'TALLINN', 'TARKTEE', 'WARENDORF', 'A22', 'WORLD_CAMERAS', 'DELDOT', 'KINGCOUNTY', 'WSDOT', 'TAIWAN', 'QUEBEC', 'ONTARIO', 'OTTAWA']
+// Live video from these packs is not shown until its licence explicitly allows embedding: stills only.
+const CCTV_STILLS_ONLY = { CCTV_VEGVESEN_VIDEO: '0' }
 
 function createGevServer({ fork, dir, userData, log = () => {}, env = process.env, startTimeoutMs = START_TIMEOUT_MS, onState = () => {} }) {
   let child = null
@@ -40,6 +43,7 @@ function createGevServer({ fork, dir, userData, log = () => {}, env = process.en
   const childEnv = () => {
     const e = { GEV_SERVER_SECRET: secret, GEV_SERVER_DIR: dir }
     for (const n of CCTV_OFF) e[`CCTV_${n}_ENABLED`] = '0'
+    Object.assign(e, CCTV_STILLS_ONLY)
     for (const k of ENV_PASS) if (typeof env?.[k] === 'string') e[k] = env[k]
     return e
   }
@@ -152,4 +156,4 @@ function createGevServer({ fork, dir, userData, log = () => {}, env = process.en
   }
 }
 
-module.exports = { CCTV_OFF, createGevServer, START_TIMEOUT_MS }
+module.exports = { CCTV_OFF, CCTV_STILLS_ONLY, createGevServer, START_TIMEOUT_MS }

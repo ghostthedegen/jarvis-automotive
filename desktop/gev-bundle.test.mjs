@@ -4,7 +4,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSy
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { addBootScript, assertNoSecrets, bundleGev, copySource, readPin, removeRestricted, treeFingerprint, verifyPin, walk } from './scripts/bundle-gev.mjs'
+import { createHash } from 'node:crypto'
+import { addBootScript, assertNoSecrets, bundleGev, copySource, provenance, readPin, removeRestricted, treeFingerprint, verifyPin, walk } from './scripts/bundle-gev.mjs'
 import { EXCLUDED, PATCHES, applyPatchText, applyPatches, isExcluded } from './scripts/vendor-gev.mjs'
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)))
@@ -115,6 +116,31 @@ test('the build defaults to the vendored source and the vendored tree matches it
   assert.equal(verifyPin(VENDOR, pin).commit, 'd011646')
   assert.match(pin.vendorTreeSha256, /^[0-9a-f]{64}$/)
   assert.notEqual(pin.vendorTreeSha256, pin.sourceTreeSha256)
+})
+
+test('build provenance comes from the fingerprint that matched, never from the folder path, and claims no byte-identical output', () => {
+  const pin = readPin()
+  const v = verifyPin(VENDOR, pin)
+  assert.equal(v.source, 'vendor')
+  assert.equal(v.inputTreeSha256, pin.vendorTreeSha256)
+  // A tree anywhere on disk that matches the upstream fingerprint is an upstream checkout, whatever its path.
+  const up = fresh()
+  writeFileSync(join(up, 'package-lock.json'), '{"lock":1}')
+  writeFileSync(join(up, 'index.html'), 'upstream')
+  const upPin = { ...pin, packageLockSha256: createHash('sha256').update('{"lock":1}').digest('hex'), sourceTreeSha256: treeFingerprint(up) }
+  const u = verifyPin(up, upPin)
+  assert.equal(u.source, 'upstream-checkout')
+  assert.equal(u.inputTreeSha256, upPin.sourceTreeSha256)
+  writeFileSync(join(up, 'index.html'), 'edited')
+  assert.throws(() => verifyPin(up, upPin), /does not match PIN/)
+  const info = provenance(v, { removed: [], patched: ['a.js'], nodeVersion: 'v24.0.0' })
+  assert.deepEqual(Object.keys(info).sort(), ['commit', 'inputTreeSha256', 'packageLockSha256', 'patched', 'removedRestricted', 'reproducibility', 'source', 'toolchain'])
+  assert.equal(info.source, 'vendor')
+  assert.deepEqual(info.toolchain, { node: 'v24.0.0' })
+  assert.match(info.reproducibility, /not claimed byte-identical/)
+  assert.equal(provenance(u, { removed: ['x'], patched: [] }).source, 'upstream-checkout')
+  const text = readFileSync(join(ROOT, 'desktop/scripts/bundle-gev.mjs'), 'utf8')
+  assert.ok(!/src === VENDOR_DIR/.test(text), 'the source label is not inferred from the path')
 })
 
 test('the vendored tree holds no restricted path, key file, install, test or oversized file', () => {

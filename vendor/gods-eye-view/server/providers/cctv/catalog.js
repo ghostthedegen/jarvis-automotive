@@ -57,10 +57,10 @@ const envOptIn = (name) => String(process.env[name] || '').trim() === '1';
  * terms are unconfirmed.
  */
 const LIVE_PACKS = [
-  { name: 'austin', enabled: () => true, load: loadAustinSourcesFromOpenData },
+  { name: 'austin', enabled: () => envOptIn('CCTV_AUSTIN_ENABLED'), load: loadAustinSourcesFromOpenData },
   {
     name: 'caltrans',
-    enabled: () => true,
+    enabled: () => envOptIn('CCTV_CALTRANS_ENABLED'),
     load: loadCaltransSourcesFromOpenData,
   },
   {

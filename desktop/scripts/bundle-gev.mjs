@@ -64,13 +64,36 @@ export function readPin(file = PIN_FILE) {
   return JSON.parse(readFileSync(file, 'utf8'))
 }
 
+/**
+ * Checks the source against PIN.json and says which pinned input it is, from the fingerprint that matched (never
+ * from its path): 'vendor' (the vendored, patched subset) or 'upstream-checkout' (the whole upstream checkout).
+ */
 export function verifyPin(src, pin = readPin()) {
   const lock = sha256File(join(src, 'package-lock.json'))
   if (lock !== pin.packageLockSha256) throw new Error(`package-lock.json does not match PIN.json (${lock})`)
   const tree = treeFingerprint(src)
-  // Either the whole upstream checkout (sourceTreeSha256) or the vendored subset (vendorTreeSha256).
-  if (tree !== pin.sourceTreeSha256 && tree !== pin.vendorTreeSha256) throw new Error(`source tree does not match PIN.json (${tree})`)
-  return pin
+  const source = tree === pin.vendorTreeSha256 ? 'vendor' : tree === pin.sourceTreeSha256 ? 'upstream-checkout' : null
+  if (!source) throw new Error(`source tree does not match PIN.json (${tree})`)
+  return { ...pin, source, inputTreeSha256: tree }
+}
+
+/**
+ * What build-info.json says about where a build came from. Vendored and upstream-checkout builds get the same
+ * exclusions and patches, but their outputs are not claimed to be byte-identical: this record differs between them,
+ * and the toolchain is whatever this machine has and is not pinned. Only the Node version is recorded (npm, Vite and
+ * esbuild versions are not).
+ */
+export function provenance(verified, { removed, patched, nodeVersion = process.version }) {
+  return {
+    commit: verified.commit,
+    source: verified.source,
+    inputTreeSha256: verified.inputTreeSha256,
+    packageLockSha256: verified.packageLockSha256,
+    removedRestricted: removed,
+    patched,
+    toolchain: { node: nodeVersion },
+    reproducibility: 'same exclusions and patches for vendor and upstream-checkout inputs; output not claimed byte-identical across inputs or toolchains',
+  }
 }
 
 export function copySource(src, dest, install = execFileSync) {
@@ -211,7 +234,7 @@ export async function bundleGev({ src, out, scratchParent = tmpdir(), pin = read
   const root = canonical(src)
   const inside = (p) => { const target = canonical(p); return target === root || target.startsWith(root + sep) }
   if (inside(out) || inside(scratchParent)) throw new Error('the output and scratch parent must not be inside the checkout')
-  verifyPin(src, pin)
+  const verified = verifyPin(src, pin)
   const scratch = mkdtempSync(join(scratchParent, 'jarvis-gev-build-'))
   const work = join(scratch, 'app')
   console.log(`scratch ${scratch}`)
@@ -230,7 +253,7 @@ export async function bundleGev({ src, out, scratchParent = tmpdir(), pin = read
   copyFileSync(join(work, 'src/data/local_data/wikidata_cities/cities.json'), join(tmpOut, 'places/cities.json'))
   mkdirSync(join(tmpOut, 'notices'), { recursive: true })
   for (const f of ['LICENSE', 'THIRD_PARTY_NOTICES.md', 'DATA_SOURCES.md']) copyFileSync(join(work, f), join(tmpOut, 'notices', f))
-  const count = writeManifest(tmpOut, { commit: pin.commit, profile: 'personal', source: src === VENDOR_DIR ? 'vendor' : 'checkout', removedRestricted: removed, patched, serverInputs: inputs.files.length, packages: server.packages, dataDirs: server.dataDirs })
+  const count = writeManifest(tmpOut, { ...provenance(verified, { removed, patched }), profile: 'personal', serverInputs: inputs.files.length, packages: server.packages, dataDirs: server.dataDirs })
   cpSync(tmpOut, out, { recursive: true })
   console.log(`gev built: ${out} (${count} files, ${inputs.files.length} server modules, scratch kept at ${scratch})`)
   return { out, scratch, files: count, ...server }

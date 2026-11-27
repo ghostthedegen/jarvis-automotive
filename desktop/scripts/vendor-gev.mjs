@@ -128,6 +128,24 @@ export const PATCHES = [
       return replaceOnce(t, '  getBhoteKoshiFlood,\n', '', 'tools/index.js list entry')
     },
   },
+  // Camera packs with unstated reuse terms: upstream loads Austin and Caltrans unconditionally (no switch). These make
+  // them opt-in (only "1" enables), so an unset flag never fetches them; the data server is also started with
+  // CCTV_AUSTIN_ENABLED=0 and CCTV_CALTRANS_ENABLED=0 (desktop/lib/gev-server.cjs).
+  {
+    file: 'server/providers/cctv/catalog.js',
+    patched: (t) => t.includes("enabled: () => envOptIn('CCTV_AUSTIN_ENABLED')") && t.includes("enabled: () => envOptIn('CCTV_CALTRANS_ENABLED')") && !t.includes('enabled: () => true'),
+    apply(t) {
+      t = replaceOnce(t, "{ name: 'austin', enabled: () => true, load: loadAustinSourcesFromOpenData },", "{ name: 'austin', enabled: () => envOptIn('CCTV_AUSTIN_ENABLED'), load: loadAustinSourcesFromOpenData },", 'catalog.js austin switch')
+      return replaceOnce(t, "    name: 'caltrans',\n    enabled: () => true,\n", "    name: 'caltrans',\n    enabled: () => envOptIn('CCTV_CALTRANS_ENABLED'),\n", 'catalog.js caltrans switch')
+    },
+  },
+  // Statens vegvesen live HLS video: its licence does not explicitly cover embedding the video, so stills only unless
+  // CCTV_VEGVESEN_VIDEO is exactly "1" (upstream: on unless "0"). The data server also sets it to "0".
+  {
+    file: 'server/providers/cctv/sources.js',
+    patched: (t) => t.includes("String(process.env.CCTV_VEGVESEN_VIDEO || '').trim() === '1' &&") && !t.includes("String(process.env.CCTV_VEGVESEN_VIDEO || '1')"),
+    apply: (t) => replaceOnce(t, "String(process.env.CCTV_VEGVESEN_VIDEO || '1').trim() !== '0' &&", "String(process.env.CCTV_VEGVESEN_VIDEO || '').trim() === '1' &&", 'sources.js vegvesen video switch'),
+  },
   ...LOCALES.map((name) => ({
     file: `src/i18n/locales/${name}.json`,
     patched: (t) => localeEntries(t).length === 0,

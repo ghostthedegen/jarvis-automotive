@@ -41,14 +41,16 @@ and whether it is live video or a still image refreshed every few minutes (`desk
 
 Offered (terms stated): Transport for London (OGL, "Powered by TfL Open Data"), Live Traffic NSW (CC BY 4.0),
 Fintraffic (CC BY 4.0), Vegagerdin Iceland (CC BY 4.0), DriveBC (OGL), City of Calgary (OGL), City of Toronto (OGL),
-Statens vegvesen (NLOD), Servei Catala de Transit, Hong Kong Transport Department (DATA.GOV.HK).
+Statens vegvesen (NLOD, stills only), Servei Catala de Transit, Hong Kong Transport Department (DATA.GOV.HK).
+
+Statens vegvesen live video is off (owner, 2026-11-27) until its licence explicitly confirms that embedding the live
+video is permitted: a pinned patch makes it opt-in and the data server sets `CCTV_VEGVESEN_VIDEO=0` (`CCTV_STILLS_ONLY`).
 
 Not offered, and why:
 - Terms not stated: Caltrans, Austin, TxDOT, Tallinn, Tarktee, Warendorf, A22 Brennero, DelDOT, King County, WSDOT, Taiwan, Quebec, World Cameras.
-  The data server is started with `CCTV_<PACK>_ENABLED=0` for every pack that has a switch (`gev-server.cjs`, `CCTV_OFF`).
-  Caltrans and Austin have no switch in God's Eye, so they still draw on the globe's own camera layer; JARVIS never lists,
-  speaks or selects them and says how many it left out. If this matters for a release, the data server's camera route
-  would need a filter (a harness change), or a pinned patch.
+  The data server is started with `CCTV_<PACK>_ENABLED=0` for every one of them (`gev-server.cjs`, `CCTV_OFF`).
+  Caltrans and Austin had no switch upstream; a pinned patch (`desktop/scripts/vendor-gev.mjs`) makes them opt-in, so
+  they are not fetched or drawn in any JARVIS build, and JARVIS never lists, speaks or selects them.
 - Opt-in or credentialed: NYC, Lithuania, Florida, Houston, Ontario, Ottawa.
 
 The table is a dated snapshot. Re-check each provider's terms before a public release.

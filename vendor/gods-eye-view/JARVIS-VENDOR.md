@@ -65,7 +65,10 @@ OpenSky and news data are fetched at run time only; nothing from them is bundled
 
 A search of all non-test `.js/.mjs/.vue` for lines over 3,000 characters found only `src/stories/gevLogo.js` (an SVG logo
 symbol) in the final tree; the large Bhote Koshi files are excluded. `railNoPositions.js` is a long literal (ODbL per
-`DATA_SOURCES.md`, kept). No base64 asset is embedded (the only `base64,` hits are a helper and a comment).
+`DATA_SOURCES.md`, kept). Embedded base64: two copies of the same 1 x 1 red PNG data URI used as render-test
+fixtures (`src/render/conformance/checks/ports.js:21` and `src/render/conformance/scenes.js:472`, upstream code, MIT;
+a single generated pixel, no third-party content); the other `base64,` hits are a helper and a comment. No other base64
+asset was found by that search.
 Remaining mentions of the event in vendored files, none with coordinates, event prose or NC credit URLs: the upstream
 documents `LICENSE`, `DATA_SOURCES.md`, `README.md`, `SECURITY.md`, `CHANGELOG.md` (notices and history, kept unmodified
 so the licence terms stay visible); code that only names the two layer ids, the Nepal border resolver or the removed
@@ -89,6 +92,11 @@ tool and the build throw (no silent skip).
 - `src/tools/index.js`: the `get_bhote_koshi_flood` tool import and list entry are removed (its file is excluded).
 - `src/i18n/locales/*.json` (13 files): translation entries whose key names Bhote Koshi or Nepal events are removed.
 - `style.css`: the `@import` of `bhote-koshi.css` is removed.
+- `server/providers/cctv/catalog.js`: the Austin and Caltrans camera packs (reuse terms not stated), which upstream loads
+  unconditionally, become opt-in (`CCTV_AUSTIN_ENABLED` / `CCTV_CALTRANS_ENABLED` must be exactly `1`).
+- `server/providers/cctv/sources.js`: Statens vegvesen live HLS video becomes opt-in (`CCTV_VEGVESEN_VIDEO` must be
+  exactly `1`; upstream plays it unless `0`). Its licence does not explicitly cover embedding the video, so the cameras
+  show their stills.
 
 ## How the build replaces the excluded modules
 
@@ -102,9 +110,13 @@ tool and the build throw (no silent skip).
   error instead of drawing cables).
 - **Data server**: the five excluded `config/cctv_sources.*.json` files and `public/quebec-cameras.json` are written as
   empty catalogs in the build output; missing ground heights already read as "none shipped" upstream. The data server
-  also starts those packs switched off (`CCTV_<PACK>_ENABLED=0`).
+  also starts those packs, Austin and Caltrans switched off (`CCTV_<PACK>_ENABLED=0`) and Statens vegvesen video off
+  (`CCTV_VEGVESEN_VIDEO=0`), in addition to the opt-in edits above.
 - Pointing `JARVIS_GEV_SRC` at a full upstream checkout deletes the same paths and applies the same edits in the
-  scratch copy, so the output is the same either way. The scratch copy always runs `npm ci --ignore-scripts`.
+  scratch copy. The output is not claimed to be byte-identical to a vendored build: `build-info.json` records which
+  pinned input was used (`source`: `vendor` or `upstream-checkout`, from the fingerprint that matched, and
+  `inputTreeSha256`), and the toolchain is recorded (`toolchain.node`) but not pinned. The scratch copy always runs
+  `npm ci --ignore-scripts`.
 
 ## Open items for any public release
 
